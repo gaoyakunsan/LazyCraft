@@ -804,7 +804,11 @@ class TenantService:
         如果 search_user != None, 还需要只过滤出该用户所在的租户.
         """
         filters = []
-        filters.append(Tenant.status == TenantStatus.NORMAL)
+        # 纳入个人空间(private): 供用户组管理页展示并开启 AI 能力等配置。
+        # 内置空间(租户ID与administrator账号ID相同)仍排除。
+        # 每用户仍只能看到自己加入的空间(见下方成员过滤)。
+        filters.append(Tenant.status.in_((TenantStatus.NORMAL, TenantStatus.PRIVATE)))
+        filters.append(Tenant.id != Account.get_administrator_id())
 
         if not operator.is_super:
             # 查询当前用户可见的租户

@@ -302,6 +302,12 @@ const UserGroup = () => {
       title: '工作空间',
       dataIndex: 'name',
       key: 'name',
+      render: (v, record) => (
+        <Space size={4}>
+          <span>{v}</span>
+          {record?.status === 'private' && <Tag color="processing">个人空间</Tag>}
+        </Space>
+      ),
     },
     {
       title: '创建人',
@@ -348,6 +354,8 @@ const UserGroup = () => {
         const isOwner = record?.owner_users?.user_list?.includes(userSpecified.name)
         const isAdmin = record?.admin_users?.user_list?.includes(userSpecified.name)
         const isAiEnabled = record.enable_ai
+        // 个人空间(owner 即本人): 不提供编辑(配额/成员)与删除操作, 仅保留 AI 能力配置
+        const isPrivateSpace = record?.status === 'private'
 
         return (
           <Space size="middle">
@@ -362,10 +370,11 @@ const UserGroup = () => {
               </Button>
             )}
             {
-              (isOwner || isAdmin || userSpecified.name === 'administrator') && (record.role === 'owner' || record.role === 'super') && <Button type='link' size='small' onClick={() => handleUserEdit(record)}>编辑</Button>
+              !isPrivateSpace && (isOwner || isAdmin || userSpecified.name === 'administrator') && (record.role === 'owner' || record.role === 'super') && <Button type='link' size='small' onClick={() => handleUserEdit(record)}>编辑</Button>
             }
             {
-              (JSON.parse(localStorage.getItem('loginData') || '{}').name !== 'administrator')
+              (!isPrivateSpace)
+              && (JSON.parse(localStorage.getItem('loginData') || '{}').name !== 'administrator')
               && (record.role === 'owner' || record.role === 'super') && <Popconfirm
                 title="提示"
                 description="确认是否删除？"
