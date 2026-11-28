@@ -223,12 +223,15 @@ class Resource(OriginResource):
             object_tenant_id = instance.tenant_id
             object_create_id = instance.account_id
 
+        # 超级管理员拥有所有对象的完整权限
+        # (需在内置对象只读判断之前: 否则 admin(0001) 等超管账号
+        #  会被内置应用 read 分支短路, 对内置资源全部只剩只读权限)
+        if current_user.is_super:
+            return "admin"
+
         # 判断是否是内置的,内置的，所有人都有可读权限
         if object_create_id == Account.get_administrator_id() and not current_user.is_administrator:
             return "read"
-        
-        if current_user.is_super:
-            return "admin"
 
         # ###############
         # 其他模块的代码，在上面部分修改
