@@ -1,11 +1,13 @@
 'use client'
 import type { FC } from 'react'
-import React, { useEffect } from 'react'
+import React, { useEffect, useState } from 'react'
 import produce from 'immer'
 import { PlusOutlined } from '@ant-design/icons'
 import EnhancedPromptInput from './pro-query-entry'
 import { InstructionRole } from '@/core/data/debug'
 import type { PromptParameter } from '@/core/data/debug'
+import PromptOptimizeButton from '@/app/components/prompt-optimize/optimize-button'
+import PromptOptimizeModal from '@/app/components/prompt-optimize'
 type IConfigPromptProps = {
   value?: Array<{ role: InstructionRole; content: string }> | { system: string; user: string }
   onChange?: (data: InstructionItem[] | { system: string; user: string }) => void
@@ -17,6 +19,8 @@ type IConfigPromptProps = {
   maxPromptMessageLength?: number
   showAddBtn?: boolean
   format?: 'list' | 'dict' // 添加format参数，指定是使用列表格式还是字典格式
+  /** 节点类型上下文, 透传给 AI 优化 */
+  nodeKind?: string
   // onChange?: (prompt: string, promptParams: PromptParameter[]) => void
 }
 
@@ -36,8 +40,11 @@ const ConfigPrompt: FC<IConfigPromptProps> = ({
   maxPromptMessageLength,
   showAddBtn = true,
   format = 'dict', // 默认使用字典格式
+  nodeKind,
   // onChange,
 }) => {
+  // AI 优化目标: dict 格式下 system / user 两个输入区共用一个弹窗
+  const [optimizeTarget, setOptimizeTarget] = useState<'system' | 'user' | null>(null)
   // // 处理列表格式的提示词数据
   const advancedPrompts = (Array.isArray(_value) && _value.length > 0)
     ? _value
@@ -337,8 +344,14 @@ const ConfigPrompt: FC<IConfigPromptProps> = ({
     return (
       <div>
         <div className="mb-4">
-          <div className="mb-2 text-sm font-medium text-gray-700">
-            系统角色指令
+          <div className="mb-2 flex items-center justify-between text-sm font-medium text-gray-700">
+            <span>系统角色指令</span>
+            {!readOnly && (
+              <PromptOptimizeButton
+                disabled={!(dictValue.system || '').trim()}
+                onClick={() => setOptimizeTarget('system')}
+              />
+            )}
           </div>
           <div className="space-y-3">
             <EnhancedPromptInput
@@ -360,8 +373,14 @@ const ConfigPrompt: FC<IConfigPromptProps> = ({
         </div>
 
         <div className="mb-4">
-          <div className="mb-2 text-sm font-medium text-gray-700">
-            用户输入模板
+          <div className="mb-2 flex items-center justify-between text-sm font-medium text-gray-700">
+            <span>用户输入模板</span>
+            {!readOnly && (
+              <PromptOptimizeButton
+                disabled={!(dictValue.user || '').trim()}
+                onClick={() => setOptimizeTarget('user')}
+              />
+            )}
           </div>
           <div className="space-y-3">
             <EnhancedPromptInput
@@ -381,6 +400,15 @@ const ConfigPrompt: FC<IConfigPromptProps> = ({
             />
           </div>
         </div>
+
+        <PromptOptimizeModal
+          open={optimizeTarget !== null}
+          promptType={optimizeTarget || 'system'}
+          nodeKind={nodeKind}
+          originalPrompt={(optimizeTarget === 'user' ? dictValue.user : dictValue.system) || ''}
+          onClose={() => setOptimizeTarget(null)}
+          onAdopt={text => handleDictValueChange(optimizeTarget || 'system', text)}
+        />
       </div>
     )
   }

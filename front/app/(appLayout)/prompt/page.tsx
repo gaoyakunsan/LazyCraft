@@ -1,6 +1,6 @@
 'use client'
 import React, { useEffect, useRef, useState } from 'react'
-import { Button, Col, Empty, Form, Input, Modal, Popconfirm, Row, Spin, Tag, message } from 'antd'
+import { Button, Col, Empty, Form, Input, Modal, Popconfirm, Row, Spin, Tag, Tooltip, message } from 'antd'
 import InfiniteScroll from 'react-infinite-scroll-component'
 import { useUpdateEffect } from 'ahooks'
 import Image from 'next/image'
@@ -16,9 +16,12 @@ import { useApplicationContext } from '@/shared/hooks/app-context'
 import { createPrompt, deletePrompt, getAdjustList, getPromptDetail } from '@/infrastructure/api/prompt'
 import { pageCache } from '@/shared/utils'
 import AIPromptModal from '@/app/components/AIPromptModal'
+import PromptOptimizeModal from '@/app/components/prompt-optimize'
 import { usePermitContext } from '@/shared/hooks/permit-context'
 const Prompt = () => {
   const [form] = Form.useForm()
+  // 订阅「用户角色」字段值, 供 AI 优化按钮的可用态/原文取值使用
+  const userContent = Form.useWatch('user', form)
   const authRadio = useRadioAuth()
   const [value, setValue] = useState(pageCache.getTab({ name: pageCache.category.promptBelong }) || 'prompt')
   const { statusAi } = usePermitContext()
@@ -41,6 +44,8 @@ const Prompt = () => {
   const [selectTags, setSelectTags] = useState([]) as any
   const [refreshFlag, setRefreshFlag] = useState(false)
   const [tagSelectKey, setTagSelectKey] = useState(0)
+  // AI 优化提示词弹窗: system / user 两个输入区共用
+  const [optimizeTarget, setOptimizeTarget] = useState<'system' | 'user' | null>(null)
   const isPrompt = value == 'prompt'
   const selectRef: any = useRef()
   const { userSpecified } = useApplicationContext()
@@ -460,18 +465,38 @@ const Prompt = () => {
                       setSystemContent(e.target.value)
                       form.setFieldsValue({ system: e.target.value })
                     }} />
-                    {statusAi && <Iconfont
-                      type='icon-AIshengcheng1'
-                      style={{
-                        color: isView ? '#ccc' : '#0E9F8C',
-                        fontSize: 16,
-                        position: 'absolute',
-                        right: 10,
-                        bottom: 10,
-                        cursor: isView ? 'not-allowed' : 'pointer',
-                      }}
-                      onClick={() => !isView && setIsAIModalOpen(true)}
-                    />}
+                    {statusAi && <Tooltip title='AI 优化(改写当前提示词)'>
+                      <Iconfont
+                        type='icon-AIshengcheng1'
+                        style={{
+                          color: (isView || !(systemContent || '').trim()) ? '#ccc' : '#0E9F8C',
+                          fontSize: 16,
+                          position: 'absolute',
+                          right: 30,
+                          bottom: 10,
+                          cursor: (isView || !(systemContent || '').trim()) ? 'not-allowed' : 'pointer',
+                        }}
+                        onClick={() => {
+                          if (!isView && (systemContent || '').trim())
+                            setOptimizeTarget('system')
+                        }}
+                      />
+                    </Tooltip>}
+                    {/* 「AI 生成(从零生成)」按需求暂时隐藏, 保留代码便于恢复 */}
+                    {false && statusAi && <Tooltip title='AI 生成(根据描述从零生成)'>
+                      <Iconfont
+                        type='icon-AIshengcheng1'
+                        style={{
+                          color: isView ? '#ccc' : '#0E9F8C',
+                          fontSize: 16,
+                          position: 'absolute',
+                          right: 10,
+                          bottom: 10,
+                          cursor: isView ? 'not-allowed' : 'pointer',
+                        }}
+                        onClick={() => !isView && setIsAIModalOpen(true)}
+                      />
+                    </Tooltip>}
                   </Form.Item>
                 </Col>
                 <Col span={24}>
@@ -483,6 +508,23 @@ const Prompt = () => {
                     ]}
                   >
                     <Input.TextArea placeholder='用户提示词编辑区域' disabled={isView} autoSize={{ minRows: 5 }} />
+                    {statusAi && <Tooltip title='AI 优化(改写当前提示词)'>
+                      <Iconfont
+                        type='icon-AIshengcheng1'
+                        style={{
+                          color: (isView || !(userContent || '').trim()) ? '#ccc' : '#0E9F8C',
+                          fontSize: 16,
+                          position: 'absolute',
+                          right: 10,
+                          bottom: 10,
+                          cursor: (isView || !(userContent || '').trim()) ? 'not-allowed' : 'pointer',
+                        }}
+                        onClick={() => {
+                          if (!isView && (userContent || '').trim())
+                            setOptimizeTarget('user')
+                        }}
+                      />
+                    </Tooltip>}
                   </Form.Item>
                 </Col>
               </Row>
@@ -494,6 +536,22 @@ const Prompt = () => {
         open={isAIModalOpen}
         onClose={() => setIsAIModalOpen(false)}
         onConfirm={handleAIConfirm}
+      />
+      <PromptOptimizeModal
+        open={optimizeTarget !== null}
+        promptType={optimizeTarget || 'system'}
+        nodeKind='Prompt'
+        originalPrompt={(optimizeTarget === 'user' ? (userContent || '') : systemContent) || ''}
+        onClose={() => setOptimizeTarget(null)}
+        onAdopt={(text) => {
+          if (optimizeTarget === 'user') {
+            form.setFieldsValue({ user: text })
+          }
+          else {
+            setSystemContent(text)
+            form.setFieldsValue({ system: text })
+          }
+        }}
       />
     </div>
   )

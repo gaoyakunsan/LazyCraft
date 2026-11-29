@@ -435,6 +435,7 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
           readOnly={readOnly || disabled}
           noResize // 自适应高度
           showAddBtn={format === PromptTargetFormatEnum.list} // 仅在format为list格式下显示添加按钮
+          nodeKind={inputs?.payload__kind}
         />
       </Field>
     </>
