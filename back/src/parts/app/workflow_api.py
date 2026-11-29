@@ -13,8 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextvars
 import json
 import re
+import threading
+import time
 from datetime import datetime, timezone
 
 from flask import Response, abort, request, stream_with_context
@@ -36,6 +39,14 @@ from parts.inferservice import service
 from parts.logs import Action, LogService, Module
 from parts.models_hub.model import AITools, LazymodelOnlineModels
 from parts.models_hub.service import ModelService
+from parts.prompt.optimize_prompt import (
+    EXPLANATION_SEPARATOR,
+    THINK_CLOSE,
+    THINK_OPEN,
+    TOOL_TOKEN_SENTINEL,
+    build_user_message,
+    get_meta_prompt,
+)
 from parts.urls import api
 from utils.util_database import db
 
@@ -924,6 +935,262 @@ class AIPromptAssistant(Resource):
         return {"message": ret, "session": session}, 200
 
 
+class AIPromptOptimizeApi(Resource):
+    """提示词 AI 优化(流式)。
+
+    POST /apps/workflows/prompt_optimize/stream
+    入参:
+        prompt (str): 待优化的提示词原文, 必填。
+        prompt_type (str): 优化目标, "system" 或 "user", 必填。
+        node_kind (str): 节点类型上下文, "OnlineLLM"|"VQA"|"Prompt", 选填。
+        instruction (str): 用户附加优化要求, 选填。
+        variables (list): 模板中必须保留的变量名列表, 选填。
+
+    SSE 事件(与前端 ssePost/handleStream 协议一致):
+        data: {"event": "data", "data": "<增量文本>"}          逐块输出
+        data: {"event": "finish", "data": {"prompt": .., "explanation": ..}}
+        data: {"status": 400, "code": "<错误码>", "message": "<描述>"}   错误
+    """
+
+    PROMPT_MAX_LENGTH = 8000
+    STREAM_TIMEOUT_SECONDS = 120
+
+    @login_required
+    def post(self):
+        parser = reqparse.RequestParser()
+        parser.add_argument("prompt", type=str, required=True, location="json")
+        parser.add_argument(
+            "prompt_type", type=str, required=True, location="json"
+        )
+        parser.add_argument("node_kind", type=str, required=False, location="json")
+        parser.add_argument("instruction", type=str, required=False, location="json")
+        parser.add_argument(
+            "variables", type=list, required=False, location="json"
+        )
+        args = parser.parse_args()
+
+        self.check_can_write()
+
+        prompt = args["prompt"]
+        prompt_type = args["prompt_type"]
+        node_kind = args.get("node_kind") or "Prompt"
+        instruction = args.get("instruction") or ""
+        variables = [str(v) for v in (args.get("variables") or [])]
+
+        if prompt_type not in ("system", "user"):
+            prompt_type = "user"
+
+        generator = self._stream_generate(
+            prompt, prompt_type, node_kind, instruction, variables
+        )
+        return Response(
+            stream_with_context(generator), status=200, mimetype="text/event-stream"
+        )
+
+    @staticmethod
+    def _sse_data(payload: dict) -> str:
+        return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+    @classmethod
+    def _sse_error(cls, code: str, message: str) -> str:
+        # 无 event 字段 + status 400: 前端 handleStream 走 onError(message, code)
+        return cls._sse_data({"status": 400, "code": code, "message": message})
+
+    @staticmethod
+    def _strip_code_fence(text: str) -> str:
+        text = text.strip()
+        if text.startswith("```"):
+            first_newline = text.find("\n")
+            if first_newline != -1:
+                text = text[first_newline + 1 :]
+            if text.rstrip().endswith("```"):
+                text = text.rstrip()[:-3]
+        return text.strip()
+
+    def _build_llm(self, meta_prompt: str):
+        """按租户「提示词智能优化」配置构建流式 LLM, 返回 (llm, error)。"""
+        tool = AITools.query.filter(
+            AITools.tenant_id == current_user.current_tenant_id,
+            AITools.name.like("%提示词智能优化%"),
+        ).first()
+        if not tool:
+            return None, (
+                "system_model_not_set",
+                "未设置模型:请先在工作空间 AI 能力配置中为「提示词智能优化」选择模型",
+            )
+        model_name = tool.model_name
+        try:
+            if tool.inferservice.lower() == "local":
+                model_name, service_name = model_name.split(":", 1)
+                if not service_name:
+                    llm = lazyllm.TrainableModule(model_name).start()
+                else:
+                    service_info = service.InferService().get_infer_model_service_by_name(
+                        service_name
+                    )
+                    if not service_info:
+                        return None, (
+                            "model_call_failed",
+                            f"发生错误,未找到模型{model_name}的推理服务:{service_name}",
+                        )
+                    llm = lazyllm.TrainableModule(model_name)
+                    setup_deploy_method(
+                        llm, service_info["framework"], url=service_info["url"]
+                    )
+                # 无工具场景哨兵: 避免 _tool_start_token='' 吞掉流式分片(见 optimize_prompt.py)
+                llm._tool_start_token = TOOL_TOKEN_SENTINEL
+            else:
+                online = LazymodelOnlineModels.query.filter_by(
+                    model_key=model_name
+                ).first()
+                if online is None:
+                    return None, ("model_call_failed", f"找不到模型:{model_name}")
+                api_result = ModelService.get_model_apikey_by_id(online.model_id)
+                llm = lazyllm.OnlineChatModule(
+                    model=model_name,
+                    source=api_result.get("source").lower(),
+                    api_key=api_result.get("api_key"),
+                    secret_key=api_result.get("secret_key"),
+                )
+            return llm.share(meta_prompt), None
+        except Exception as e:
+            return None, ("model_call_failed", f"模型初始化失败:{e}")
+
+    @staticmethod
+    def _extract_visible(text: str) -> str:
+        """从模型原始输出中剥离推理模型的 <think>...</think> 思考段, 返回可见正文。
+
+        输出开头不足以判断是否进入 think 模式时扣住前缀, 避免闪现 '<thi' 之类碎片。
+        """
+        lead = text.lstrip()
+        if not lead:
+            return ""
+        probe = lead[: len(THINK_OPEN)]
+        if len(lead) < len(THINK_OPEN) and THINK_OPEN.startswith(probe):
+            return ""
+        if lead.startswith(THINK_OPEN):
+            idx = text.find(THINK_CLOSE)
+            if idx == -1:
+                return ""
+            return text[idx + len(THINK_CLOSE) :].lstrip()
+        return text
+
+    @classmethod
+    def _emittable_end(cls, visible: str) -> int:
+        """可见正文中本次可安全下发的终点: 分隔符之前; 未出现分隔符时扣掉可能截断的前缀。"""
+        idx = visible.find(EXPLANATION_SEPARATOR)
+        if idx != -1:
+            return idx
+        for k in range(len(EXPLANATION_SEPARATOR) - 1, 0, -1):
+            if visible.endswith(EXPLANATION_SEPARATOR[:k]):
+                return len(visible) - k
+        return len(visible)
+
+    def _stream_generate(self, prompt, prompt_type, node_kind, instruction, variables):
+        """SSE 生成器: 校验 → 构建模型 → 后台线程调用 → 轮询 FileSystemQueue 下发增量。"""
+
+        # ---- 参数校验 ----
+        if not prompt or not prompt.strip():
+            yield self._sse_error("prompt_empty", "提示词内容为空")
+            return
+        if len(prompt) > self.PROMPT_MAX_LENGTH:
+            yield self._sse_error(
+                "prompt_too_long",
+                f"提示词长度超过上限({self.PROMPT_MAX_LENGTH}字符),请精简后重试",
+            )
+            return
+
+        # ---- 模型解析(任何失败以 SSE 错误事件返回, 保证前端拿到错误码) ----
+        llm, err = self._build_llm(get_meta_prompt(prompt_type))
+        if err:
+            yield self._sse_error(*err)
+            return
+
+        user_message = build_user_message(
+            prompt, prompt_type, node_kind, instruction, variables
+        )
+
+        thread_error = []
+
+        def run_llm():
+            try:
+                # stream_output=True: 让模型真正流式请求并把分片写入 FileSystemQueue
+                llm(user_message, stream_output=True)
+            except Exception as e:  # noqa: BLE001
+                thread_error.append(e)
+
+        # FileSystemQueue 的 sid 基于 contextvars(线程隔离): 必须把当前上下文
+        # 带入工作线程, 否则主线程轮询不到模型写入了哪个队列(同 engine 的
+        # run_in_executor 会拷贝上下文, 这里用 copy_context 等价实现)。
+        # 注意: 需先在当前线程读一次 sid 触发初始化, 否则拷贝的上下文里没有
+        # sid 值, 工作线程仍会自造新 sid, 导致流式分片收不到。
+        queue = lazyllm.FileSystemQueue()
+        _ = queue.sid
+        run_context = contextvars.copy_context()
+        worker = threading.Thread(target=lambda: run_context.run(run_llm), daemon=True)
+        worker.start()
+
+        full_text = ""
+        emitted_len = 0
+        start_ts = time.time()
+
+        while True:
+            value = queue._dequeue(queue.sid)
+            if value:
+                full_text += "".join(value)
+                visible = self._extract_visible(full_text)
+                end = self._emittable_end(visible)
+                if end > emitted_len:
+                    yield self._sse_data(
+                        {"event": "data", "data": visible[emitted_len:end]}
+                    )
+                    emitted_len = end
+            elif worker.is_alive():
+                if time.time() - start_ts > self.STREAM_TIMEOUT_SECONDS:
+                    yield self._sse_error(
+                        "model_call_failed", "模型生成超时,请稍后重试或更换模型"
+                    )
+                    return
+                time.sleep(0.05)
+            else:
+                # 线程已结束, 冲刷队列中剩余内容
+                while True:
+                    rest = queue._dequeue(queue.sid)
+                    if not rest:
+                        break
+                    full_text += "".join(rest)
+                break
+
+        if thread_error:
+            msg = str(thread_error[0]).replace("400 Bad Request:", "")
+            yield self._sse_error("model_call_failed", f"模型调用失败:{msg}")
+            return
+
+        visible_full = self._extract_visible(full_text)
+        sep_idx = visible_full.find(EXPLANATION_SEPARATOR)
+        if sep_idx != -1:
+            body = visible_full[:sep_idx]
+            explanation = visible_full[sep_idx + len(EXPLANATION_SEPARATOR) :].strip()
+        else:
+            body = visible_full
+            explanation = ""
+        optimized_prompt = self._strip_code_fence(body)
+
+        if not optimized_prompt:
+            yield self._sse_error("model_call_failed", "模型未返回有效的优化结果,请重试")
+            return
+
+        yield self._sse_data(
+            {
+                "event": "finish",
+                "data": {
+                    "prompt": optimized_prompt,
+                    "explanation": explanation,
+                },
+            }
+        )
+
+
 api.add_resource(DraftWorkflowApi, "/apps/<uuid:app_id>/workflows/draft")
 api.add_resource(DraftWorkflowStatusApi, "/apps/<uuid:app_id>/workflows/draft/status")
 api.add_resource(DraftWorkflowStartApi, "/apps/<uuid:app_id>/workflows/draft/start")
@@ -955,3 +1222,4 @@ api.add_resource(
 )
 api.add_resource(AICodeAssistant, "/apps/workflows/code_assistant")
 api.add_resource(AIPromptAssistant, "/apps/workflows/prompt_assistant")
+api.add_resource(AIPromptOptimizeApi, "/apps/workflows/prompt_optimize/stream")
