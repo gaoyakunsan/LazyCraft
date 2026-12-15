@@ -145,7 +145,9 @@ class InferServer(ServerBase):
         save_root = os.path.join(lazyllm.config['infer_log_root'], token, job_id)
         os.makedirs(save_root, exist_ok=True)
         # wait 5 minutes for launch cmd
-        hypram = dict(launcher=lazyllm.launchers.remote(sync=False, ngpus=job.num_gpus, retry=3), log_path=save_root, tp=job.num_gpus)
+        # block_size=128:vllm-ascend 要求 chunked prefill/prefix caching 开启时必须用 128,
+        # 否则默认 16 会触发 "TND not support Page Attention" 算子错误,首条推理即打崩引擎
+        hypram = dict(launcher=lazyllm.launchers.remote(sync=False, ngpus=job.num_gpus, retry=3), log_path=save_root, tp=job.num_gpus, block_size=128)
         m = lazyllm.TrainableModule(job.model_name, use_model_map=False)\
             .deploy_method((getattr(lazyllm.deploy, job.framework), hypram))
 
