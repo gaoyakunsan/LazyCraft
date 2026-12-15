@@ -139,9 +139,27 @@ class Job(object):
                     LOG.error('Launch failed: No computing resources are available.')
                     break
 
+    def _wait_processes_exit(self, timeout=30):
+        # SIGKILL 后 NPU HBM 显存由驱动异步回收,固定 sleep(2) 不够,
+        # 会导致下一次启动 NPU OOM。轮询等进程树退出后再额外等 3s。
+        if not self.ps:
+            return
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                proc = psutil.Process(self.ps.pid)
+                alive = bool(proc.children(recursive=True)) or proc.is_running()
+            except psutil.NoSuchProcess:
+                alive = False
+            if not alive:
+                time.sleep(3)
+                return
+            time.sleep(1)
+        LOG.warning('stop() processes still alive after %ss, continue anyway.' % timeout)
+
     def restart(self, *, fixed=False):
         self.stop()
-        time.sleep(2)
+        self._wait_processes_exit()
         self._start(fixed=fixed)
 
     def start(self, *, restart=3, fixed=False):
@@ -212,20 +230,39 @@ class EmptyLauncher(LazyLLMLaunchersBase):
             if self._launcher.ngpus == 0:
                 return cmd
             gpus = self._launcher._get_idle_gpus()
-            if gpus and lazyllm.config['cuda_visible']:
+            if gpus:
                 if self._launcher.ngpus is None:
-                    empty_cmd = f'export CUDA_VISIBLE_DEVICES={gpus[0]} && '
+                    selected = gpus[:1]
                 elif self._launcher.ngpus <= len(gpus):
-                    empty_cmd = 'export CUDA_VISIBLE_DEVICES=' + \
-                                ','.join([str(n) for n in gpus[:self._launcher.ngpus]]) + ' && '
+                    selected = gpus[:self._launcher.ngpus]
                 else:
                     error_info = (f'Not enough GPUs available. Requested {self._launcher.ngpus} GPUs, '
                                   f'but only {len(gpus)} are available.')
                     LOG.error(error_info)
                     raise error_info
+                if self._is_npu():
+                    # Ascend: 不受 cuda_visible 开关限制,始终绑定空闲卡,
+                    # 避免 vllm-ascend 默认抓 0/1 卡撞上已运行实例。
+                    empty_cmd = 'export ASCEND_RT_VISIBLE_DEVICES=' + \
+                                ','.join([str(n) for n in selected]) + ' && '
+                elif lazyllm.config['cuda_visible']:
+                    if self._launcher.ngpus is None:
+                        empty_cmd = f'export CUDA_VISIBLE_DEVICES={selected[0]} && '
+                    else:
+                        empty_cmd = 'export CUDA_VISIBLE_DEVICES=' + \
+                                    ','.join([str(n) for n in selected]) + ' && '
+                else:
+                    empty_cmd = ''
             else:
                 empty_cmd = ''
             return empty_cmd + cmd
+
+        def _is_npu(self):
+            try:
+                subprocess.check_output(['npu-smi', 'info'])
+                return True
+            except Exception:
+                return False
 
         def stop(self):
             if self.ps:
@@ -284,25 +321,51 @@ class EmptyLauncher(LazyLLMLaunchersBase):
             raise RuntimeError('Invalid cmd given, please check the return value of cmd.')
 
     def _get_idle_gpus(self):
+        gpu_info = []
         try:
             order_list = subprocess.check_output(
                 ['nvidia-smi', '--query-gpu=index,memory.free', '--format=csv,noheader,nounits'],
                 encoding='utf-8'
             )
-        except Exception as e:
-            LOG.warning(f'Get idle gpus failed: {e}, if you have no gpu-driver, ignor it.')
-            return []
-        lines = order_list.strip().split('\n')
-
-        str_num = os.getenv('CUDA_VISIBLE_DEVICES', None)
-        if str_num:
-            sub_gpus = [int(x) for x in str_num.strip().split(',')]
-
-        gpu_info = []
-        for line in lines:
-            index, memory_free = line.split(', ')
-            if not str_num or int(index) in sub_gpus:
+            for line in order_list.strip().split('\n'):
+                index, memory_free = line.split(', ')
                 gpu_info.append((int(index), int(memory_free)))
+        except Exception:
+            # Ascend NPU: 解析 npu-smi info,取每卡 HBM 空闲量。
+            # 每张卡占两行:概要行 "| 1     910B4 | ..."(首列是卡号),
+            # 芯片行 "| 0 | 0000:46:00.0 | 0 0 / 0 29878/ 32768 |"
+            # (芯片行首列是 chip ID,恒为 0,卡号需从上一行概要行继承;
+            #  芯片行末尾 pairs[-1] 为 HBM used/total)
+            try:
+                order_list = subprocess.check_output(['npu-smi', 'info'], encoding='utf-8')
+                npu_index = None
+                for line in order_list.splitlines():
+                    cells = [c.strip() for c in line.split('|')]
+                    if len(cells) < 4:
+                        continue
+                    head = re.match(r'(\d+)\s+\S', cells[1] or '')
+                    if head:
+                        npu_index = int(head.group(1))
+                        continue
+                    if npu_index is None or not cells[1].isdigit() or ':' not in cells[2]:
+                        continue
+                    pairs = re.findall(r'(\d+)\s*/\s*(\d+)', cells[3])
+                    if pairs:
+                        used, total = (int(x) for x in pairs[-1])
+                        gpu_info.append((npu_index, total - used))
+                        npu_index = None
+            except Exception as e:
+                LOG.warning(f'Get idle gpus failed: {e}, if you have no gpu-driver, ignor it.')
+                return []
+
+        sub_gpus = None
+        for env_name in ('ASCEND_RT_VISIBLE_DEVICES', 'CUDA_VISIBLE_DEVICES'):
+            str_num = os.getenv(env_name, None)
+            if str_num:
+                sub_gpus = [int(x) for x in str_num.strip().split(',')]
+                break
+
+        gpu_info = [x for x in gpu_info if not sub_gpus or x[0] in sub_gpus]
         gpu_info.sort(key=lambda x: x[1], reverse=True)
         LOG.info('Memory left:\n' + '\n'.join([f'{item[0]} GPU, left: {item[1]} MiB' for item in gpu_info]))
         return [info[0] for info in gpu_info]
