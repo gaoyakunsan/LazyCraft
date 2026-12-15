@@ -727,6 +727,19 @@ ams_model_list = [
         "endpoint": "/v1/chat/interactive",
         "model_brand": "Alibaba"
     },
+    {
+        "name": "Qwen1.5-110B-Chat",
+        "key": "Qwen1.5-110B-Chat",
+        "model_type": "local",
+        "model_status": 1,
+        "is_finetune_model": False,
+        "can_finetune_model": True,
+        "model_kind": "localLLM",
+        "model_from": "modelscope",
+        "framework": "vllm",
+        "endpoint": "/v1/chat/interactive",
+        "model_brand": "Alibaba"
+    },
 
     # Embedding 模型
     {
