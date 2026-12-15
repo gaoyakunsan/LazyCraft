@@ -12,3 +12,25 @@ COPY lazyllm /tmp/lazyllm_src
 RUN rm -rf /opt/miniconda3/envs/lazyllm/lib/python3.10/site-packages/lazyllm \
     && mv /tmp/lazyllm_src /opt/miniconda3/envs/lazyllm/lib/python3.10/site-packages/lazyllm \
     && find /opt/miniconda3/envs/lazyllm/lib/python3.10/site-packages/lazyllm -name '__pycache__' -type d -exec rm -rf {} +
+
+# ===== 昇腾 NPU 适配(Ascend 910B4 x6,宿主机驱动 25.5.1)=====
+# CANN 8.2.RC1 toolkit + 910b kernels,与容器内 torch 2.7.1 / vllm 0.10.1 配套:
+# torch-npu==2.7.1.post11 + vllm-ascend==0.11.0(均 --no-deps 跳过对 torch 本地版本号 +cpu 的约束)
+COPY cann/toolkit.run /tmp/cann/toolkit.run
+COPY cann/kernels.run /tmp/cann/kernels.run
+RUN bash /tmp/cann/toolkit.run --install --quiet \
+    && bash /tmp/cann/kernels.run --install --quiet \
+    && rm -rf /tmp/cann \
+    && /opt/miniconda3/envs/lazyllm/bin/pip install --no-cache-dir --no-deps \
+        torch-npu==2.7.1.post11 vllm-ascend==0.11.0 \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# vllm 0.11.0 精确依赖 compressed-tensors==0.11.0,基础镜像里是 0.10.2(缺 is_match 等符号):
+# 部署 AWQ 等量化模型时 vllm 导入 compressed_tensors 报
+# "ImportError: cannot import name 'is_match' from 'compressed_tensors.utils'",启动即崩
+RUN /opt/miniconda3/envs/lazyllm/bin/pip install --no-cache-dir \
+    compressed-tensors==0.11.0 -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+ENV ASCEND_TOOLKIT_HOME=/usr/local/Ascend/ascend-toolkit/latest \
+    ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest
+ENV LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/runtime/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver:/usr/local/dcmi:/usr/local/bin:$LD_LIBRARY_PATH
