@@ -112,6 +112,20 @@ RUN python /tmp/patch_lazyllm_bge_models.py
 COPY patches/patch_lazyllm_mcp_streamable.py /tmp/patch_lazyllm_mcp_streamable.py
 RUN python /tmp/patch_lazyllm_mcp_streamable.py
 
+# modelscope 1.40.x 的 get_model_files 返回无 'Type'/'Sha256' 键,模型下载列表解析报 KeyError: 'Type'
+COPY patches/patch_lazyllm_modelscope_files.py /tmp/patch_lazyllm_modelscope_files.py
+RUN python /tmp/patch_lazyllm_modelscope_files.py
+
+# InferServer 部署 launcher retry=30(单次部署可翻滚 5~6 小时、连拉 30 个 vLLM,
+# 健康实例占卡后其余重试全部 NPU OOM 并留下濒死 EngineCore 孤儿),降为 3 次
+COPY patches/patch_lazyllm_infer_retry.py /tmp/patch_lazyllm_infer_retry.py
+RUN python /tmp/patch_lazyllm_infer_retry.py
+
+# launcher 不支持 NPU 空闲卡选择(无 ASCEND_RT_VISIBLE_DEVICES,重试固定撞 0/1 卡)
+# 且 restart 仅 sleep(2) 不等 HBM 释放,补:npusmi 解析空闲卡 + 选卡导出 + 等待进程树退出
+COPY patches/patch_lazyllm_npu_launcher.py /tmp/patch_lazyllm_npu_launcher.py
+RUN python /tmp/patch_lazyllm_npu_launcher.py
+
 EXPOSE 8087
 
 WORKDIR /app/src
