@@ -4,6 +4,7 @@ import { Table } from 'antd'
 import { useAntdTable } from 'ahooks'
 import styles from './page.module.scss'
 import { getDatasetList } from '@/infrastructure/api/data'
+import CostTabs from '../cost-tabs'
 
 const CostAccounting = () => {
   const getTableData = (): any => {
@@ -41,6 +42,7 @@ const CostAccounting = () => {
   return (
     <div className={styles.outerWrap}>
       <div className={styles.costWrap}>
+        <CostTabs active="overview" />
         <div className='mt-[20px]'>
           <Table rowKey='category' columns={columns} {...tableProps} pagination={false} />
         </div>

@@ -47,6 +47,14 @@ const dataSource = [
     service: '',
     modelName: '',
   },
+  {
+    key: '3',
+    index: 3,
+    capability: '提示词智能优化',
+    content: '对工作流节点与提示词库中的提示词进行 AI 智能优化。',
+    service: '',
+    modelName: '',
+  },
 ]
 
 type AiModelProps = {

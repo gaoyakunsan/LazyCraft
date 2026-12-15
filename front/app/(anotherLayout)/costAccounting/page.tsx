@@ -7,6 +7,7 @@ import IconFont from '@/app/components/base/iconFont'
 import { getDatasetList } from '@/infrastructure/api/data'
 import PermitCheck, { usePermitCheck } from '@/app/components/app/permit-check'
 import { useApplicationContext } from '@/shared/hooks/app-context'
+import CostTabs from './cost-tabs'
 
 const CostAccounting = () => {
   const [type, setType] = useState('')
@@ -85,6 +86,7 @@ const CostAccounting = () => {
   return (
     <div className={styles.outerWrap}>
       <div className={styles.costWrap}>
+        <CostTabs active="overview" />
         <div className={styles.topWrap}>
           <PermitCheck value='AUTH_0009'>
             <div>

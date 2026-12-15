@@ -54,7 +54,7 @@ const MainLayoutComponent: React.FC<{ children: React.ReactNode }> = ({ children
         <meta content="default" name="apple-mobile-web-app-status-bar-style" />
         <meta content="yes" name="mobile-web-app-capable" />
         <meta content="#FFFFFF" name="theme-color" />
-        <link href="https://unpkg.com/x-data-spreadsheet@1.1.9/dist/xspreadsheet.css" rel="stylesheet" />
+        <link href="/js/xspreadsheet.css" rel="stylesheet" />
       </head>
       <body
         className="h-full select-auto"
@@ -66,7 +66,7 @@ const MainLayoutComponent: React.FC<{ children: React.ReactNode }> = ({ children
       >
         {/* 第三方库脚本 */}
         <Script
-          src="https://unpkg.com/x-data-spreadsheet@1.1.9/dist/xspreadsheet.js"
+          src="/js/xspreadsheet.js"
           strategy="beforeInteractive"
         />
         {/* Monaco Editor 预加载脚本 */}

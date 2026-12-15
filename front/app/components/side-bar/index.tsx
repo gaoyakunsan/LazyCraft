@@ -132,7 +132,7 @@ const SideBar = () => {
   return (
     <aside className={`${s.sidebar} ${collapsed ? s.collapsed : ''}`}>
       <Link href='/apps' className={s.brand}>
-        <img src='/logo.svg' alt='' className={s.brandMark} />
+        <img src='/logo/brand-logo.png' alt='' className={s.brandMark} />
         {!collapsed && <span className={s.brandText}>智能AI应用平台</span>}
       </Link>
 
