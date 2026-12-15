@@ -560,8 +560,28 @@ class InferService:
                         ),
                         "user_id": infer_model_service_group.created_by,
                         "user_name": user_name,
+                        "tenant_id": infer_model_service_group.tenant_id,
                     }
                 )
+
+            # 下拉(is_draw)场景:同一模型可能在多个租户各有一条服务记录,但
+            # AMS 中同名(gid)服务是同一实例,状态/端点完全一致,按模型名去重,
+            # 优先保留当前租户的记录,避免下拉列表出现重复项
+            if is_draw:
+                from core.account_manager import AccountService
+                _user = current_user if current_user else AccountService.load_user(
+                    user_id=Account.get_administrator_id())
+                target_tanent = tenant if tenant else _user.current_tenant_id
+                by_name = {}
+                for item in result:
+                    name = item["model_name"]
+                    prev = by_name.get(name)
+                    if prev is None or (
+                        item.get("tenant_id") == target_tanent
+                        and prev.get("tenant_id") != target_tanent
+                    ):
+                        by_name[name] = item
+                result = list(by_name.values())
 
             # 计算手动分页
             total = len(result)
