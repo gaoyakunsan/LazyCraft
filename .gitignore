@@ -4,3 +4,13 @@ docker/volumes/
 # 部署本机配置，不入库
 docker/.env
 docker/nginx/ssl/
+
+# CANN 安装包(4.2GB,体积过大不入库)
+cloud-service/cann/
+# Python 字节码缓存
+__pycache__/
+*.py[cod]
+# 临时截图
+/微信图片_*.png
+# E2E 调试草稿脚本(含登录凭据,不入库)
+scripts/e2e/
