@@ -617,6 +617,10 @@ class InferService:
     def get_infer_model_service_by_name(self, service_name: str):
         """根据服务名称获取推理模型服务信息。
 
+        两个空间可部署同名服务(AMS 键已带租户前缀),裸服务名在本表内
+        不再全局唯一:有用户上下文时必须限定当前租户,避免解析到别的
+        空间的实例;无上下文(如 celery/appcmd)时保持旧行为。
+
         Args:
             service_name (str): 服务名称。
 
@@ -624,7 +628,14 @@ class InferService:
             dict: 服务信息字典，如果服务不存在则返回None。
         """
         logging.info(f"get_service_info service_name: {service_name}")
-        item = InferModelService.query.filter_by(name=service_name).first()
+        query = InferModelService.query.filter_by(name=service_name)
+        try:
+            tenant_id = getattr(current_user, "current_tenant_id", None)
+        except Exception:
+            tenant_id = None
+        if tenant_id:
+            query = query.filter_by(tenant_id=tenant_id)
+        item = query.first()
         if item:
             service_id = item.id
             return self.get_infer_model_service_by_id(service_id)
@@ -1077,14 +1088,16 @@ class InferService:
                 logging.info(f"[stop_service] AMS停止服务成功，gid: {service.gid}")
                 service.gid = None
             else:
-                # gid 丢失兜底：AMS 可能残留同名服务(如历史记录被直接删库)，按服务名清理
-                ams_ok, ams_status, _ = self.ams_get_service_status(service.name)
+                # gid 丢失兜底：AMS 可能残留本租户同名服务(如历史记录被直接删库)，按租户限定键清理。
+                # 不能按裸服务名清理:裸名可能对应其他空间正在运行的实例
+                ams_service_key = self._ams_service_key(service.tenant_id, service.name)
+                ams_ok, ams_status, _ = self.ams_get_service_status(ams_service_key)
                 if ams_ok and ams_status and ams_status != "Cancelled":
                     logging.warning(
-                        f"[stop_service] 服务gid为空但AMS存在同名残留，按服务名清理: {service.name}, 状态: {ams_status}"
+                        f"[stop_service] 服务gid为空但AMS存在本租户同名残留，按租户限定键清理: {ams_service_key}, 状态: {ams_status}"
                     )
-                    if not self.ams_stop_service(service.name):
-                        logging.warning(f"[stop_service] 按服务名清理AMS残留失败: {service.name}")
+                    if not self.ams_stop_service(ams_service_key):
+                        logging.warning(f"[stop_service] 按租户限定键清理AMS残留失败: {ams_service_key}")
                         return False
                 else:
                     logging.warning(f"[stop_service] 服务gid为空，跳过AMS停止调用，service_id: {service_id}")
@@ -1108,6 +1121,21 @@ class InferService:
             service_gid = service.gid if service and hasattr(service, 'gid') else 'unknown'
             logging.error(f"停止服务异常，service_id: {service_id}, gid: {service_gid}, error: {str(e)}", exc_info=True)
             raise ValueError(f"任务取消失败，id: {service_gid}") from e
+
+    @staticmethod
+    def _ams_service_key(tenant_id, service_name):
+        """AMS 全局命名空间下的租户限定服务名。
+
+        InferServer 的作业身份只有 service_name 一层,没有租户维度:
+        两个空间部署同一模型时,裸服务名会互相覆盖甚至互杀
+        (跨空间 DELETE 误删他租户运行实例,生产事故 2026-12-15)。
+        取租户 ID 前 8 位做前缀,保证可读性与全局唯一。
+
+        Returns:
+            str: 形如 "00000000-Qwen3-14B" 的租户限定名。
+        """
+        prefix = (str(tenant_id) if tenant_id else "")[:8] or "default"
+        return f"{prefix}-{service_name}"
 
     def ams_start_service(self, service_name, model_name, model_num_gpus=1):
         """通过AMS启动服务。
@@ -1213,26 +1241,29 @@ class InferService:
                 infer_model_name = (
                     model_info.model_key_ams + ":" + model_info.model_name
                 )
+            # AMS 键带租户前缀,避免与其他空间同名服务互踩(裸名会被跨空间 DELETE 误杀)
+            ams_service_key = self._ams_service_key(service.tenant_id, service.name)
             ams_start_service_result, ams_start_service_return, ams_fail_reason = self.ams_start_service(
-                service.name, infer_model_name, 1 if service.model_num_gpus is None or service.model_num_gpus < 1 else service.model_num_gpus
+                ams_service_key, infer_model_name, 1 if service.model_num_gpus is None or service.model_num_gpus < 1 else service.model_num_gpus
             )
             logging.info(
                 f"ams_start_service result: {ams_start_service_result}, {ams_start_service_return}"
             )
             if not ams_start_service_result and ams_fail_reason and "already exists" in str(ams_fail_reason).lower():
-                # AMS 存在同名残留(如历史孤儿服务)，清理后重试一次
-                ams_ok, ams_status, _ = self.ams_get_service_status(service.name)
+                # AMS 存在本租户同名残留(如历史孤儿服务)，清理后重试一次。
+                # 只按租户限定键清理:裸名撞上的可能是其他空间的活服务,绝不能动
+                ams_ok, ams_status, _ = self.ams_get_service_status(ams_service_key)
                 if ams_ok:
                     logging.warning(
-                        f"启动撞名，清理AMS残留服务: {service.name}, 状态: {ams_status}"
+                        f"启动撞名，清理AMS残留服务: {ams_service_key}, 状态: {ams_status}"
                     )
-                    self.ams_stop_service(service.name)
+                    self.ams_stop_service(ams_service_key)
                     (
                         ams_start_service_result,
                         ams_start_service_return,
                         ams_fail_reason,
                     ) = self.ams_start_service(
-                        service.name, infer_model_name, 1 if service.model_num_gpus is None or service.model_num_gpus < 1 else service.model_num_gpus
+                        ams_service_key, infer_model_name, 1 if service.model_num_gpus is None or service.model_num_gpus < 1 else service.model_num_gpus
                     )
                     logging.info(
                         f"ams_start_service retry result: {ams_start_service_result}, {ams_start_service_return}"

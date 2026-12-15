@@ -80,7 +80,6 @@ def init_app(app: Flask) -> Celery:
         "tasks",
         "tasks.finetune_task",
         "tasks.mail_reset_password_task",
-        "tasks.inferservice_start_node_task",
         "tasks.cost_audit_stat_task",
     ]
 

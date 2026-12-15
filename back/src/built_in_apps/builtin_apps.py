@@ -438,12 +438,29 @@ def update_workflow_infersevice(data, sevice_info):
 def get_all_infersevice():
     # /infer-service/list/draw
     infer_service_info, _ = InferService().list_infer_model_service(page=None, per_page=None, qtype="already", search_name=None, is_draw=False)
+    # AMS 键已带租户前缀,不同空间可部署同名服务:键 "模型名__服务名" 会撞。
+    # 内置应用种子数据归属管理员租户,重名时优先取管理员租户的实例,
+    # 避免把别的空间的实例 URL 烙进内置应用画布。
+    try:
+        from core.account_manager import AccountService
+        admin_tenant_id = AccountService.load_user(
+            user_id=Account.get_administrator_id()
+        ).current_tenant_id
+    except Exception:
+        admin_tenant_id = None
     services_map = {}
     for infer_service in infer_service_info:
         model_name = infer_service["model_name"]
         for service in infer_service["services"]:
             service["parent_id"] = infer_service["id"]
-            services_map[f"{model_name}__{service['name']}"] = service 
+            key = f"{model_name}__{service['name']}"
+            prev = services_map.get(key)
+            if prev is None or (
+                admin_tenant_id
+                and service.get("token") == admin_tenant_id
+                and prev.get("token") != admin_tenant_id
+            ):
+                services_map[key] = service
 
     return services_map
 
