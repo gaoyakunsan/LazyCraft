@@ -123,8 +123,14 @@ RUN python /tmp/patch_lazyllm_infer_retry.py
 
 # launcher 不支持 NPU 空闲卡选择(无 ASCEND_RT_VISIBLE_DEVICES,重试固定撞 0/1 卡)
 # 且 restart 仅 sleep(2) 不等 HBM 释放,补:npusmi 解析空闲卡 + 选卡导出 + 等待进程树退出
+# 以及部署生命周期缺陷(cancel 后僵尸复活、all_processes 双写、僵尸误判存活)
 COPY patches/patch_lazyllm_npu_launcher.py /tmp/patch_lazyllm_npu_launcher.py
 RUN python /tmp/patch_lazyllm_npu_launcher.py
+
+# "python | tee" 管道吞掉真实退出码(dash 无 pipefail),vLLM 崩溃被误报为 Done,
+# InferServer Done-branch 冻结记录、UI 永远显示启动失败;包装子 shell 传播真实退出码
+COPY patches/patch_lazyllm_pipefail_exitcode.py /tmp/patch_lazyllm_pipefail_exitcode.py
+RUN python /tmp/patch_lazyllm_pipefail_exitcode.py
 
 EXPOSE 8087
 

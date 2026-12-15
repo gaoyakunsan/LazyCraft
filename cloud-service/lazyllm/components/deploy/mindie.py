@@ -124,7 +124,13 @@ class Mindie(LazyLLMDeployBase):
 
         def impl():
             cmd = f'{os.path.join(self.mindie_home, "mindie-service/bin/mindieservice_daemon")}'
-            if self.temp_folder: cmd += f' 2>&1 | tee {get_log_path(self.temp_folder)}'
+            if self.temp_folder:
+                # dash 无 pipefail:"python | tee" 的 sh 退出码恒为 tee 的 0,会把崩溃误报成 Done,
+                # 触发 InferServer Done-branch 冻结记录。用包装子 shell 落盘真实退出码再按其退出;
+                # 进程被 SIGKILL 时无退出码文件,按 Failed 处理(与外部取消语义一致)。
+                _log = get_log_path(self.temp_folder)
+                cmd = (f'( {{ {cmd}; echo $? > {_log}.exit ; }} ) 2>&1 | tee {_log}'
+                       f'; exit $(cat {_log}.exit 2>/dev/null || echo 1)')
             return cmd
 
         return LazyLLMCMD(cmd=impl, return_value=self.geturl, checkf=verify_fastapi_func)

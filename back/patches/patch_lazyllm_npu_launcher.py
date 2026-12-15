@@ -1,34 +1,43 @@
 #!/usr/bin/env python3
-"""构建期补丁:让 lazyllm launcher 支持 Ascend NPU 空闲卡选择,并在重启时等待显存释放。
+"""构建期补丁:让 lazyllm launcher 支持 Ascend NPU 空闲卡选择,并修复部署生命周期缺陷。
 
-背景三个问题(2026-12-15 Qwen3-14B 部署重试风暴排查结论):
+背景(2026-12-15 Qwen3-14B 部署连环故障排查结论,模拟复现已验证):
 
 1. launcher/base.py 只支持 CUDA_VISIBLE_DEVICES 选空闲卡(nvidia-smi),
    NPU 环境下完全不选卡 => vllm-ascend 默认抓 0/1 卡,已有的健康实例
-   占住 0/1 后,所有重试全部 NPU OOM,而 2~5 卡整天空闲。
-
-2. restart() 是 stop() -> sleep(2) -> 重启。vLLM 进程树被 SIGKILL 后
+   占住 0/1 后,所有重试全部 NPU OOM,而其余卡整天空闲。
+2. ASCEND_RT_VISIBLE_DEVICES 卡号必须升序,按空闲显存排序选出的卡号
+   可能是降序(如 [1, 0]),驱动直接拒绝(EE1001)。
+3. restart() 是 stop() -> sleep(2) -> 重启。vLLM 进程树被 SIGKILL 后
    HBM 显存释放有秒级延迟,2 秒不够,新实例起来时旧显存还没放完,
    连锁 OOM 并留下濒死 EngineCore 孤儿进程。
-
-3. _get_idle_gpus 只认 nvidia-smi 输出,没有 npu-smi 解析。
+4. cancel/stop 后部署线程的 verify/restart 循环不感知取消,会拉起
+   无人管理的僵尸实例,与后续部署抢卡互相打崩。
+5. restart 每次向 all_processes 追加条目,第二次起 launcher.status 抛
+   RuntimeError('More than one tasks...'),InferServer 状态轮询永久 500,
+   记录冻结。
+6. _wait_processes_exit 用 is_running() 判存活,僵尸进程被误判存活,
+   白等 30s。
 
 修复:
 - _get_idle_gpus: nvidia-smi 失败时回退 npu-smi info 解析 HBM 空闲;
   环境变量限制同时支持 CUDA_VISIBLE_DEVICES / ASCEND_RT_VISIBLE_DEVICES。
-- _wrap_cmd: NPU 环境导出 ASCEND_RT_VISIBLE_DEVICES 选空闲卡;
+- _wrap_cmd: NPU 环境导出 ASCEND_RT_VISIBLE_DEVICES(卡号升序);
   CUDA 行为保持不变(仍受 cuda_visible 配置控制)。
-- restart: stop 后轮询等待进程树退出(最多 30s)再额外等 3s 让驱动
-  回收 HBM,替代固定 sleep(2)。
+- stop() 置位 _stopped 取消标记;start() 重试循环检测标记后安静退出;
+  restart() 保留原语义(自身重启不视为外部取消)。
+- _start 向 all_processes 注册时按 Job 身份替换而非追加。
+- _wait_processes_exit 僵尸感知。
 """
 import sys
 
 CANDIDATES = [
     "/opt/miniconda3/envs/lazyllm/lib/python3.10/site-packages/lazyllm/launcher/base.py",
     "/usr/local/lib/python3.10/site-packages/lazyllm/launcher/base.py",
+    "/tmp/LazyLLM/lazyllm/launcher/base.py",
 ]
 
-# ---------------------------------------------------------------- 1. restart 等待显存释放
+# ---------------------------------------------------------------- 1. restart 等待显存释放 + 取消标记保留
 RESTART_OLD = """    def restart(self, *, fixed=False):
         self.stop()
         time.sleep(2)
@@ -38,13 +47,16 @@ RESTART_OLD = """    def restart(self, *, fixed=False):
 RESTART_NEW = """    def _wait_processes_exit(self, timeout=30):
         # SIGKILL 后 NPU HBM 显存由驱动异步回收,固定 sleep(2) 不够,
         # 会导致下一次启动 NPU OOM。轮询等进程树退出后再额外等 3s。
+        # 僵尸/已死进程按"已退出"处理,否则 is_running() 会对僵尸误判存活、白等 30s。
         if not self.ps:
             return
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
                 proc = psutil.Process(self.ps.pid)
-                alive = bool(proc.children(recursive=True)) or proc.is_running()
+                st = proc.status()
+                alive = st not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD) and \\
+                    (bool(proc.children(recursive=True)) or proc.is_running())
             except psutil.NoSuchProcess:
                 alive = False
             if not alive:
@@ -54,12 +66,71 @@ RESTART_NEW = """    def _wait_processes_exit(self, timeout=30):
         LOG.warning('stop() processes still alive after %ss, continue anyway.' % timeout)
 
     def restart(self, *, fixed=False):
+        was_stopped = getattr(self, '_stopped', False)
         self.stop()
         self._wait_processes_exit()
+        # stop() 会置位取消标记;自身重启属于正常流程,不视为外部取消
+        self._stopped = was_stopped
         self._start(fixed=fixed)
 """
 
-# ---------------------------------------------------------------- 2. 空闲卡探测支持 npu-smi
+# ---------------------------------------------------------------- 2. start() 重试循环感知外部取消
+START_LOOP_OLD = """            if restart > 0:
+                for ii in range(restart):
+                    LOG.warning(f'Job failed, restarting... ({ii + 1}/{restart})')
+                    self.restart(fixed=fixed)
+                    if self._fixed_cmd.checkf(self): break
+"""
+
+START_LOOP_NEW = """            if restart > 0:
+                for ii in range(restart):
+                    if getattr(self, '_stopped', False):
+                        # 作业已被外部取消(cancel/stop),部署线程不得再重启,
+                        # 否则会拉起无人管理的僵尸实例与后续部署抢卡互殴
+                        LOG.warning('Job cancelled externally, stop retrying.')
+                        return
+                    LOG.warning(f'Job failed, restarting... ({ii + 1}/{restart})')
+                    self.restart(fixed=fixed)
+                    if self._fixed_cmd.checkf(self): break
+"""
+
+# ---------------------------------------------------------------- 3. stop() 置位取消标记
+STOP_OLD = """        def stop(self):
+            if self.ps:
+                try:
+                    parent = psutil.Process(self.ps.pid)
+                    for child in parent.children(recursive=True):
+                        child.kill()
+                    parent.kill()
+"""
+
+STOP_NEW = """        def stop(self):
+            self._stopped = True  # 外部取消标记:start() 的重试循环据此停止复活作业
+            if self.ps:
+                try:
+                    parent = psutil.Process(self.ps.pid)
+                    for child in parent.children(recursive=True):
+                        child.kill()
+                    parent.kill()
+"""
+
+# ---------------------------------------------------------------- 4. all_processes 按身份替换而非追加
+APPEND_OLD = """        else:
+            self._launcher.all_processes[self._launcher._id].append((self.jobid, self))
+"""
+
+APPEND_NEW = """        else:
+            procs = self._launcher.all_processes[self._launcher._id]
+            entry = (self.jobid, self)
+            for i, e in enumerate(procs):
+                if e[1] is self:
+                    procs[i] = entry  # 同一 Job 重启:替换而非追加,避免 launcher.status 抛 RuntimeError
+                    break
+            else:
+                procs.append(entry)
+"""
+
+# ---------------------------------------------------------------- 5. 空闲卡探测支持 npu-smi
 IDLE_OLD = """    def _get_idle_gpus(self):
         try:
             order_list = subprocess.check_output(
@@ -136,7 +207,7 @@ IDLE_NEW = """    def _get_idle_gpus(self):
         return [info[0] for info in gpu_info]
 """
 
-# ---------------------------------------------------------------- 3. NPU 导出 ASCEND_RT_VISIBLE_DEVICES
+# ---------------------------------------------------------------- 6. NPU 导出 ASCEND_RT_VISIBLE_DEVICES
 WRAP_OLD = """        def _wrap_cmd(self, cmd):
             if self._launcher.ngpus == 0:
                 return cmd
@@ -171,6 +242,9 @@ WRAP_NEW = """        def _wrap_cmd(self, cmd):
                                   f'but only {len(gpus)} are available.')
                     LOG.error(error_info)
                     raise error_info
+                # Ascend 驱动要求 ASCEND_RT_VISIBLE_DEVICES 卡号升序,
+                # 按空闲显存排序选出的卡号可能是降序(如 [1, 0]),必须先排序
+                selected = sorted(selected)
                 if self._is_npu():
                     # Ascend: 不受 cuda_visible 开关限制,始终绑定空闲卡,
                     # 避免 vllm-ascend 默认抓 0/1 卡撞上已运行实例。
@@ -198,6 +272,9 @@ WRAP_NEW = """        def _wrap_cmd(self, cmd):
 
 REPLACEMENTS = [
     ("restart/wait", RESTART_OLD, RESTART_NEW),
+    ("start-loop", START_LOOP_OLD, START_LOOP_NEW),
+    ("stop-flag", STOP_OLD, STOP_NEW),
+    ("start-append", APPEND_OLD, APPEND_NEW),
     ("idle-gpus", IDLE_OLD, IDLE_NEW),
     ("wrap-cmd", WRAP_OLD, WRAP_NEW),
 ]

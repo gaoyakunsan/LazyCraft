@@ -129,7 +129,14 @@ class Job(object):
         if self.sync:
             self.ps.wait()
         else:
-            self._launcher.all_processes[self._launcher._id].append((self.jobid, self))
+            procs = self._launcher.all_processes[self._launcher._id]
+            entry = (self.jobid, self)
+            for i, e in enumerate(procs):
+                if e[1] is self:
+                    procs[i] = entry  # 同一 Job 重启:替换而非追加,避免 launcher.status 抛 RuntimeError 导致状态轮询 500
+                    break
+            else:
+                procs.append(entry)
             n = 0
             while self.status in (Status.TBSubmitted, Status.InQueue, Status.Pending):
                 time.sleep(2)
@@ -148,7 +155,10 @@ class Job(object):
         while time.time() < deadline:
             try:
                 proc = psutil.Process(self.ps.pid)
-                alive = bool(proc.children(recursive=True)) or proc.is_running()
+                st = proc.status()
+                # 僵尸/已死进程按"已退出"处理,否则 is_running() 会对僵尸误判存活、白等 30s
+                alive = st not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD) and \
+                    (bool(proc.children(recursive=True)) or proc.is_running())
             except psutil.NoSuchProcess:
                 alive = False
             if not alive:
@@ -158,8 +168,11 @@ class Job(object):
         LOG.warning('stop() processes still alive after %ss, continue anyway.' % timeout)
 
     def restart(self, *, fixed=False):
+        was_stopped = getattr(self, '_stopped', False)
         self.stop()
         self._wait_processes_exit()
+        # stop() 会置位取消标记;自身重启属于正常流程,不视为外部取消
+        self._stopped = was_stopped
         self._start(fixed=fixed)
 
     def start(self, *, restart=3, fixed=False):
@@ -167,6 +180,11 @@ class Job(object):
         if not (lazyllm.config['mode'] == lazyllm.Mode.Display or self._fixed_cmd.checkf(self)):
             if restart > 0:
                 for ii in range(restart):
+                    if getattr(self, '_stopped', False):
+                        # 作业已被外部取消(cancel/stop),部署线程不得再重启,
+                        # 否则会拉起无人管理的僵尸实例与后续部署抢卡互殴
+                        LOG.warning('Job cancelled externally, stop retrying.')
+                        return
                     LOG.warning(f'Job failed, restarting... ({ii + 1}/{restart})')
                     self.restart(fixed=fixed)
                     if self._fixed_cmd.checkf(self): break
@@ -240,6 +258,9 @@ class EmptyLauncher(LazyLLMLaunchersBase):
                                   f'but only {len(gpus)} are available.')
                     LOG.error(error_info)
                     raise error_info
+                # Ascend 驱动要求 ASCEND_RT_VISIBLE_DEVICES 卡号升序,
+                # 按空闲显存排序选出的卡号可能是降序(如 [1, 0]),必须先排序
+                selected = sorted(selected)
                 if self._is_npu():
                     # Ascend: 不受 cuda_visible 开关限制,始终绑定空闲卡,
                     # 避免 vllm-ascend 默认抓 0/1 卡撞上已运行实例。
@@ -265,6 +286,7 @@ class EmptyLauncher(LazyLLMLaunchersBase):
                 return False
 
         def stop(self):
+            self._stopped = True  # 外部取消标记:start() 的重试循环据此停止复活作业
             if self.ps:
                 try:
                     parent = psutil.Process(self.ps.pid)
