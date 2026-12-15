@@ -104,6 +104,10 @@ services:
       !!merge <<: *lazy-env
       MODE: worker
       LAZYLLM_CUDA_VISIBLE: "True"
+      # 禁用 ModelScope 下载器的最低速率检查,避免小文件慢响应触发 E1020 中止整个下载
+      MODELSCOPE_DOWNLOAD_MIN_BYTES_PER_SECOND: '0'
+      # 大文件分 8 路并行下载(默认 1 路,大模型下载太慢)
+      MODELSCOPE_DOWNLOAD_PARALLEL_WORKERS: '8'
     depends_on:
       - db
       - redis
@@ -323,7 +327,7 @@ services:
       - "${PORT:-30382}:80"  # HTTP端口（宿主机30382映射到容器80）
       - "${HTTPS_PORT:-30383}:443"  # HTTPS端口（宿主机30383映射到容器443）
   cloud-service:
-    image: lazycraft/cloud-service:0b1a31c-src
+    image: lazycraft/cloud-service:0b1a31c-npu
     # lazyllm/lazyllm:0.6.2
     restart: always
     shm_size: 2gb
@@ -340,21 +344,31 @@ services:
       VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
     entrypoint: >
       /bin/bash -lc "
+        source /usr/local/Ascend/ascend-toolkit/set_env.sh &&
+        source /usr/local/Ascend/nnal/atb/set_env.sh &&
         source activate lazyllm &&
         python -c 'import lazyllm; from lazyllm.tools.infer_service.serve import InferServer; from lazyllm.tools.train_service.serve import TrainServer; inference_service = lazyllm.ServerModule(InferServer(), port=\"31340\", launcher=lazyllm.launcher.EmptyLauncher(sync=False, ngpus=0)); inference_service.start()(); train_service = lazyllm.ServerModule(TrainServer(), port=\"31341\", launcher=lazyllm.launcher.EmptyLauncher(sync=False, ngpus=0)); train_service.start()(); inference_service.wait(); train_service.wait()' &&
         tail -f /dev/null
       "
-    volumes:
-      - ./volumes/share_data:/mnt/lustre/share_data  #推理 微调模型路径
     networks:
       - lazycraft-network
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: "all"  # 或者指定用某张卡 device_ids: ['2']
-              capabilities: [gpu]
+    # 本机为华为昇腾 NPU(Ascend 910B4 x6),非 NVIDIA GPU:
+    # 去掉 nvidia device reservation,改为昇腾设备直通 + 宿主机驱动挂载
+    devices:
+      - /dev/davinci0
+      - /dev/davinci1
+      - /dev/davinci2
+      - /dev/davinci3
+      - /dev/davinci4
+      - /dev/davinci5
+      - /dev/davinci_manager
+      - /dev/devmm_svm
+      - /dev/hisi_hdc
+    volumes:
+      - ./volumes/share_data:/mnt/lustre/share_data  #推理 微调模型路径
+      - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      - /usr/local/dcmi:/usr/local/dcmi:ro
+      - /usr/local/bin/npu-smi:/usr/local/bin/npu-smi:ro
 
 
 networks:
