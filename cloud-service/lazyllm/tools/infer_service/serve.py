@@ -145,9 +145,16 @@ class InferServer(ServerBase):
         save_root = os.path.join(lazyllm.config['infer_log_root'], token, job_id)
         os.makedirs(save_root, exist_ok=True)
         # wait 5 minutes for launch cmd
-        # block_size=128:vllm-ascend 要求 chunked prefill/prefix caching 开启时必须用 128,
-        # 否则默认 16 会触发 "TND not support Page Attention" 算子错误,首条推理即打崩引擎
-        hypram = dict(launcher=lazyllm.launchers.remote(sync=False, ngpus=job.num_gpus, retry=3), log_path=save_root, tp=job.num_gpus, block_size=128)
+        # Ascend(910B4 + CANN 8.2.RC1)稳定性配置:
+        # - block_size=128:vllm-ascend 对 chunked prefill/prefix caching 的要求;
+        # - options_keys 传 --no-enable-chunked-prefill / --no-enable-prefix-caching
+        #   (vllm 0.11 布尔参数只接受裸 flag,不吃 =False):长 prompt(如 RAG 上下文)
+        #   触发 chunked prefill 时走 TND layout + Page Attention 路径,该 CANN 版本
+        #   融合注意力算子不支持(E89999),第一条长文本推理即打崩引擎。
+        #   普通整段 prefill 路径已实测可用;待 CANN/vllm-ascend 升级后可再开启。
+        hypram = dict(launcher=lazyllm.launchers.remote(sync=False, ngpus=job.num_gpus, retry=3), log_path=save_root,
+                      tp=job.num_gpus, block_size=128,
+                      options_keys=['no-enable-chunked-prefill', 'no-enable-prefix-caching'])
         m = lazyllm.TrainableModule(job.model_name, use_model_map=False)\
             .deploy_method((getattr(lazyllm.deploy, job.framework), hypram))
 
