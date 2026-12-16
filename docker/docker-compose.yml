@@ -51,6 +51,7 @@ x-share-env: &lazy-env
   # layllm
   LAZYLLM_UPLOAD_PATH: ${LAZYLLM_UPLOAD_PATH:-/mnt/lustre/share_data/lazycraft/upload} # 存放上传文件
   LAZYLLM_MODEL_PATH: /mnt/lustre/share_data/models   # 推理 微调 模型路径
+  LAZYLLM_MODEL_CACHE_DIR: /mnt/lustre/share_data/lazyllm_model_cache # lazyllm 模型下载缓存(重定向到挂载盘,防止写满容器可写层)
   # models 
   # CONFIG_EXIST_MODEL_PATH: ${CONFIG_EXIST_MODEL_PATH:-/mnt/lustre/share_data/lazycraft/exist_model/config}  # 模型检索目录,功能暂不开放
   HUGGINGFACE_HUB_CACHE: ${HUGGINGFACE_HUB_CACHE:-/mnt/lustre/share_data/lazycraft/exist_model/config}  # 模型下载目录
@@ -345,7 +346,7 @@ services:
     entrypoint: >
       /bin/bash -lc "
         source /usr/local/Ascend/ascend-toolkit/set_env.sh &&
-        source /usr/local/Ascend/nnal/atb/set_env.sh &&
+        { [ -f /usr/local/Ascend/nnal/atb/set_env.sh ] && source /usr/local/Ascend/nnal/atb/set_env.sh || true; } &&
         source activate lazyllm &&
         python -c 'import lazyllm; from lazyllm.tools.infer_service.serve import InferServer; from lazyllm.tools.train_service.serve import TrainServer; inference_service = lazyllm.ServerModule(InferServer(), port=\"31340\", launcher=lazyllm.launcher.EmptyLauncher(sync=False, ngpus=0)); inference_service.start()(); train_service = lazyllm.ServerModule(TrainServer(), port=\"31341\", launcher=lazyllm.launcher.EmptyLauncher(sync=False, ngpus=0)); train_service.start()(); inference_service.wait(); train_service.wait()' &&
         tail -f /dev/null

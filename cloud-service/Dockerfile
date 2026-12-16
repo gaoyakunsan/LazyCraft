@@ -31,6 +31,12 @@ RUN bash /tmp/cann/toolkit.run --install --quiet \
 RUN /opt/miniconda3/envs/lazyllm/bin/pip install --no-cache-dir \
     compressed-tensors==0.11.0 -i https://pypi.tuna.tsinghua.edu.cn/simple
 
+# vllm 必须与 vllm-ascend 0.11.0 配对升级到 0.11.0(基础镜像里是 0.10.1,缺
+# vllm/config/speculative 等模块,vllm_ascend patch 导入即崩)。--no-deps 不动
+# torch 2.7.1;2026-12-15 起旧容器内即为此组合并经长 prompt E2E 验证,勿改回
+RUN /opt/miniconda3/envs/lazyllm/bin/pip install --no-cache-dir --no-deps \
+    vllm==0.11.0 -i https://pypi.tuna.tsinghua.edu.cn/simple
+
 ENV ASCEND_TOOLKIT_HOME=/usr/local/Ascend/ascend-toolkit/latest \
     ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest
 ENV LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/runtime/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver:/usr/local/dcmi:/usr/local/bin:$LD_LIBRARY_PATH
