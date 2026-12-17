@@ -37,6 +37,29 @@ RUN /opt/miniconda3/envs/lazyllm/bin/pip install --no-cache-dir \
 RUN /opt/miniconda3/envs/lazyllm/bin/pip install --no-cache-dir --no-deps \
     vllm==0.11.0 -i https://pypi.tuna.tsinghua.edu.cn/simple
 
+# 修补 vllm-ascend sampler:top_k 关闭(k=None)时把 None 传进 aclnnApplyTopKTopP,
+# 第一个带 top_p 的请求即 EZ1001 引擎崩溃(生产事故 2026-12-17)。补丁脚本幂等,
+# 且在 vllm-ascend 升级导致目标块不存在时会报错阻断构建,防止补丁悄悄失效
+COPY patches/patch_vllm_ascend_sampler.py /tmp/patch_vllm_ascend_sampler.py
+RUN /opt/miniconda3/envs/lazyllm/bin/python /tmp/patch_vllm_ascend_sampler.py \
+    && rm /tmp/patch_vllm_ascend_sampler.py
+
+# nnal/atb 是 torch_npu 的硬依赖:torch_npu 2.7.1.post11 的 op_plugin/atb 在
+# worker 初始化时 torch.ops.load_library(libatb.so),缺 libatb.so 引擎起不来
+# ("OSError: libatb.so: cannot open shared object file")。包来源:
+# ascend-repo.obs.cn-east-2.myhuaweicloud.com(CANN 8.2.RC1 配套),
+# 装到 /usr/local/Ascend/nnal,compose entrypoint 会 source nnal/atb/set_env.sh
+COPY cann/nnal.run /tmp/cann/nnal.run
+# 注意:atb 安装器强依赖 ASCEND_TOOLKIT_HOME,而本文件末尾的 ENV 在此步之后才
+# 生效,必须在此显式导出,否则报 "Check owner failed, please check env
+# ASCEND_TOOLKIT_HOME or ASCEND_NNAE_HOME is set"
+RUN export ASCEND_TOOLKIT_HOME=/usr/local/Ascend/ascend-toolkit/latest \
+        ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest \
+    && bash /tmp/cann/nnal.run --install --quiet \
+    || { echo '=== ascend_nnal_install.log ==='; tail -40 /var/log/ascend_seclog/ascend_nnal_install.log; \
+         echo '=== cann_atb_install.log ==='; tail -60 /var/log/cann_atb_log/cann_atb_install.log 2>/dev/null; exit 1; } \
+    && rm -rf /tmp/cann
+
 ENV ASCEND_TOOLKIT_HOME=/usr/local/Ascend/ascend-toolkit/latest \
     ASCEND_HOME_PATH=/usr/local/Ascend/ascend-toolkit/latest
 ENV LD_LIBRARY_PATH=/usr/local/Ascend/ascend-toolkit/latest/runtime/lib64:/usr/local/Ascend/ascend-toolkit/latest/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver:/usr/local/dcmi:/usr/local/bin:$LD_LIBRARY_PATH
