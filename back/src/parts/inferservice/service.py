@@ -323,8 +323,11 @@ class InferService:
                         if ams_get_service_status_endpoint == "unknown":
                             ams_service_status[str(service.gid)] = "Failed"
                         else:
-                            # endpoint 有效，说明服务启动成功，映射为 Ready
-                            ams_service_status[str(service.gid)] = "Ready"
+                            # Done 表示引擎进程已退出(曾经 Ready 后崩溃/被杀也算):
+                            # AMS 在 Done 时保留最后一次 endpoint,若据此映射 Ready 会
+                            # 形成假活(12-17 事故形态)。映射为 Cancelled,前端显示离线,
+                            # 用户可直接点启动重启(见 docs/infer-service-offline-status-design.md)
+                            ams_service_status[str(service.gid)] = "Cancelled"
                     else:
                         ams_service_status[str(service.gid)] = (
                             ams_get_service_status_return

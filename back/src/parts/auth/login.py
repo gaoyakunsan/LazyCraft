@@ -128,6 +128,12 @@ class AddUserApi(Resource):
 
         if body.password != body.confirm_password:
             raise ValueError("两次输入的密码不相同")
+        # 密码强度服务端强制(此前只有前端表单校验):与前端规则逐字对齐,
+        # 与批量导入共用同一策略实现(docs/user-import-and-offline-status-design.md)
+        from libs.password_policy import PASSWORD_RULE_MESSAGE, validate_password
+
+        if not validate_password(body.password):
+            raise ValueError(PASSWORD_RULE_MESSAGE)
 
         account = RegisterService.register(
             body.email, body.phone, body.name, password=body.password

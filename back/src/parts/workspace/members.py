@@ -13,9 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import json
+import logging
 
-from flask import request
+from flask import request, send_file
 from flask_login import current_user
 from flask_restful import marshal, reqparse
 
@@ -32,6 +34,7 @@ from parts.urls import api
 from utils.util_database import db
 
 from . import fields
+from . import user_import as user_import_service
 
 
 class AllUserListApi(Resource):
@@ -669,6 +672,61 @@ class DeleteAccountApi(Resource):
         return {"result": "success"}
 
 
+class UserImportTemplateApi(Resource):
+    """下载用户批量导入模板(xlsx)。"""
+
+    @login_required
+    def get(self):
+        content = user_import_service.generate_template()
+        return send_file(
+            io.BytesIO(content),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            as_attachment=True,
+            download_name="用户批量导入模板.xlsx",
+        )
+
+
+class UserImportApi(Resource):
+    """批量导入用户到指定团队(xlsx 上传)。
+
+    权限与 update-roles 一致:超管或该团队管理员。文件内存解析不落盘,
+    行级校验/创建,不做整批回滚;密码零留痕(日志与结果均不含密码)。
+    """
+
+    @login_required
+    def post(self):
+        tenant_id = request.form.get("tenant_id")
+        file = request.files.get("file")
+        if not tenant_id or file is None:
+            raise ValueError("缺少 tenant_id 或上传文件")
+
+        tenant = TenantService.get_tenant_by_id(tenant_id)
+        if tenant is None:
+            raise ValueError("团队不存在")
+        if not (current_user.is_super or current_user.can_admin_in_tenant(tenant.id)):
+            raise ValueError("无权在该团队内添加用户")
+
+        stream = file.read()
+        if len(stream) > user_import_service.MAX_FILE_SIZE:
+            raise ValueError("文件超过 5MB 上限")
+        rows = user_import_service.parse_import_file(stream)
+        result = user_import_service.import_users(rows, tenant, current_user)
+
+        LogService().add(
+            Module.USER_MANAGEMENT,
+            Action.ADD_GROUP_USER,
+            tenant=tenant.name,
+            count=result["created"] + result["joined"],
+            names="批量导入",
+        )
+        logging.info(
+            "用户批量导入完成: tenant=%s operator=%s total=%s created=%s joined=%s skipped=%s failed=%s",
+            tenant.name, current_user.id, result["total"], result["created"],
+            result["joined"], result["skipped"], result["failed"],
+        )
+        return {"result": "success", **result}
+
+
 class CoopStatusApi(Resource):
     @login_required
     def get(self):
@@ -1017,6 +1075,8 @@ api.add_resource(SwitchTenantApi, "/workspaces/switch")
 api.add_resource(AddTenantApi, "/workspaces/add")
 api.add_resource(DetailTenantApi, "/workspaces/detail")
 api.add_resource(UpdateRolesApi, "/workspaces/update-roles")
+api.add_resource(UserImportTemplateApi, "/workspaces/user_import_template")
+api.add_resource(UserImportApi, "/workspaces/user_import")
 api.add_resource(TenantUserListApi, "/workspaces/tenant/user_list")
 
 api.add_resource(MoveAssetsApi, "/workspaces/move-assets")

@@ -8,7 +8,7 @@ flask-sock==0.7.0
 Flask-SQLAlchemy==3.1.1
 gunicorn==22.0.0
 celery==5.3.6
-# openpyxl==3.1.5
+openpyxl==3.1.5
 unstructured==0.10.30
 pypdfium2==4.17.0
 # sqlalchemy
