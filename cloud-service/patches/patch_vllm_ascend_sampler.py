@@ -34,10 +34,12 @@ NEW = '''        if p is None and k is None:
         # 归一化为 k=None。k 缺失或非法时补成"不过滤"(k=词表大小),
         # p 缺失时补成 1.0,避免 None 传进 NPU 算子导致引擎崩溃。
         vocab = logits.shape[1]
+        # npu_top_k_top_p (aclnnApplyTopKTopP) 只接受 int32 的 k,vLLM 原代码传入的就是 int32,
+        # 这里必须保持 int32,用 int64 会报 EZ1001 直接打崩引擎。
         if k is None:
-            k = torch.full((logits.shape[0],), vocab, dtype=torch.long, device=logits.device)
+            k = torch.full((logits.shape[0],), vocab, dtype=torch.int32, device=logits.device)
         else:
-            k = k.masked_fill((k < 1) | (k >= vocab), vocab).to(torch.long)
+            k = k.masked_fill((k < 1) | (k >= vocab), vocab).to(torch.int32)
         if p is None:
             p = torch.full((logits.shape[0],), 1.0, dtype=logits.dtype, device=logits.device)
         # npu_top_k_top_p uses the operator aclnnApplyTopKTopP, but aclnnApplyTopKTopP currently does not support 310P
