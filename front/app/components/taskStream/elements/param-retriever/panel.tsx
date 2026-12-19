@@ -80,6 +80,8 @@ const Panel: FC<NodePanelProps<ParameterParserNodeType>> = ({
       payload__base_model: undefined,
       payload__inference_service: undefined,
       payload__inference_service_selected_keys: undefined,
+      payload__service_id: undefined,
+      payload__service_name: undefined,
       payload__jobid: undefined,
       payload__token: undefined,
     }
@@ -105,6 +107,9 @@ const Panel: FC<NodePanelProps<ParameterParserNodeType>> = ({
     const inferenceConfig = {
       payload__inference_service: values.payload__inference_service,
       payload__inference_service_selected_keys: values.payload__inference_service_selected_keys,
+      // 服务 id / 服务名: 后端运行时按它们重新解析服务地址(节点里的 url 只是选择时的快照)
+      payload__service_id: values.payload__service_id,
+      payload__service_name: values.payload__service_name,
       payload__jobid: values.payload__jobid,
       payload__token: values.payload__token,
       payload__base_model: values.payload__base_model,

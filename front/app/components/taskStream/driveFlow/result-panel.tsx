@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import ExecutionStatus from './status-mark'
 import ExecutionMetadata from './setup-info'
 import ResultOutputs from './multi-panel'
+import MarkdownRenderer from '@/app/components/base/markdown-renderer'
 import { LazyCodeEditor } from '@/app/components/taskStream/elements/_foundation/components/editor'
 import { currentLanguage } from '@/app/components/taskStream/elements/script/types'
 import { useStore as useAppStore } from '@/app/components/app/store'
@@ -76,6 +77,32 @@ const ExecutionResult: FC<ExecutionResultProps> = ({
   const containsOutputs = outputs && status !== 'running'
   const isRunning = status === 'running'
 
+  const renderStreamingOutput = () => {
+    if (outputs && varOutputs && varOutputs.length > 0) {
+      return (
+        <ResultOutputs
+          outputs={outputs}
+          varOutputs={varOutputs}
+          streaming
+        />
+      )
+    }
+    // 没有输出变量定义时流式文本落在代码编辑器里; 含思考段的同样交给 MarkdownRenderer 折叠
+    if (typeof outputs === 'string' && outputs.includes('<think'))
+      return <MarkdownRenderer content={outputs} streaming />
+
+    return (
+      <LazyCodeEditor
+        readOnly
+        className='lazyllm-run__code-editor-wrapper'
+        title={<div>{'输出'.toLocaleUpperCase()}</div>}
+        language={currentLanguage.json}
+        value={outputs || ''}
+        beautifyJSON
+      />
+    )
+  }
+
   return (
     <div className='bg-white py-2'>
       <div className='px-4 py-2'>
@@ -122,27 +149,7 @@ const ExecutionResult: FC<ExecutionResultProps> = ({
         )}
 
         {/* 运行中时显示流式输出 */}
-        {isRunning && (
-          <>
-            {(outputs && varOutputs && varOutputs.length > 0)
-              ? (
-                <ResultOutputs
-                  outputs={outputs}
-                  varOutputs={varOutputs}
-                />
-              )
-              : (
-                <LazyCodeEditor
-                  readOnly
-                  className='lazyllm-run__code-editor-wrapper'
-                  title={<div>{'输出'.toLocaleUpperCase()}</div>}
-                  language={currentLanguage.json}
-                  value={outputs || ''}
-                  beautifyJSON
-                />
-              )}
-          </>
-        )}
+        {isRunning && renderStreamingOutput()}
 
         {/* 完成时显示最终输出 */}
         {containsOutputs && (

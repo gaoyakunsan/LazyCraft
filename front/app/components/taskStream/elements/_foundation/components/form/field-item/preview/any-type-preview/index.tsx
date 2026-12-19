@@ -49,7 +49,8 @@ const AnyTypePreview = (props) => {
   if (type === 'image')
     return <ImagePreview {...props} />
 
-  if (type === 'text' && typeof value === 'string' && MARKDOWN_IMAGE_RE.test(value))
+  // 含 <think> 思考段的模型输出也走 MarkdownRenderer, 由它折叠展示
+  if (type === 'text' && typeof value === 'string' && (MARKDOWN_IMAGE_RE.test(value) || value.includes('<think')))
     return <MarkdownRenderer content={value} />
 
   return type === 'object'

@@ -11,6 +11,7 @@ import ModelSettingsModal, { type ModelSettings } from './components/model-setti
 import TTSSettingsModal from './components/tts-settings-modal'
 import { Cascader, Input, Select } from '@/app/components/taskStream/elements/_foundation/components/form/base'
 import { get } from '@/infrastructure/api/base'
+import { getThinkingMeta } from '@/infrastructure/utils/thinking-meta'
 import Icon from '@/app/components/base/iconFont'
 
 // 定义modal状态类型
@@ -166,6 +167,7 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
         payload__temperature: settings.temperature,
         payload__top_p: settings.top_p,
         payload__max_tokens: settings.max_tokens,
+        payload__enable_think: settings.enable_think || 'default',
       },
     })
     setIsModalVisible(false)
@@ -219,10 +221,12 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
     temperature: inputs?.payload__model_generate_control?.payload__temperature,
     top_p: inputs?.payload__model_generate_control?.payload__top_p,
     max_tokens: inputs?.payload__model_generate_control?.payload__max_tokens,
+    enable_think: inputs?.payload__model_generate_control?.payload__enable_think,
   }), [
     inputs?.payload__model_generate_control?.payload__temperature,
     inputs?.payload__model_generate_control?.payload__top_p,
     inputs?.payload__model_generate_control?.payload__max_tokens,
+    inputs?.payload__model_generate_control?.payload__enable_think,
   ])
 
   const ttsSettingsInitialSettings = useMemo(() => ({
@@ -356,6 +360,7 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
                         payload__temperature: 0.8,
                         payload__top_p: 0.7,
                         payload__max_tokens: 4096,
+                        payload__enable_think: 'default',
                       },
                     })
                   }}
@@ -427,6 +432,7 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
         initialSettings={modelSettingsInitialSettings}
         readOnly={readOnly}
         title="模型设置"
+        thinkingMeta={getThinkingMeta(inputs?.payload__base_model)}
       />
       <ModelSettingsModal
         visible={isTTSSettingsModalVisible}

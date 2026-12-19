@@ -5,16 +5,20 @@ import { Form } from 'antd'
 import { LazyCodeEditor } from '@/app/components/taskStream/elements/_foundation/components/editor'
 import { currentLanguage } from '@/app/components/taskStream/elements/script/types'
 import FieldItem from '@/app/components/taskStream/elements/_foundation/components/form/field-item'
+import MarkdownRenderer from '@/app/components/base/markdown-renderer'
 import './index.scss'
 
 type ResultOutputsProps = {
   outputs: any | any[]
   varOutputs?: any[]
+  // 流式输出进行中: 含 think 思考段的文本交给 MarkdownRenderer 折叠展示, 并缓冲半截标签
+  streaming?: boolean
 }
 
 type ResultOutputProps = {
   output: any
   varOutput: any
+  streaming?: boolean
 }
 
 const AUDIO_EXTENSIONS = /\.(wav|mp3|m4a|ogg|flac)$/i
@@ -27,12 +31,19 @@ const isFileType = (output: any, regex: RegExp): boolean => {
   return typeof output === 'string' && regex.test(output)
 }
 
-const ResultOutput: FC<ResultOutputProps> = ({ output, varOutput }) => {
+const isThinkText = (output: any): output is string =>
+  typeof output === 'string' && output.includes('<think')
+
+const ResultOutput: FC<ResultOutputProps> = ({ output, varOutput, streaming }) => {
   const [form] = Form.useForm()
 
   const formData = useMemo(() => {
     return varOutput ? { [varOutput.name]: output } : {}
   }, [output, varOutput])
+
+  // 含思考段的文本输出不再用纯文本编辑器, 交给 MarkdownRenderer 把思考过程折叠展示
+  if (isThinkText(output))
+    return <MarkdownRenderer content={output} streaming={streaming} />
 
   const isAudioFile = isFileType(output, AUDIO_EXTENSIONS)
   const isImageFile = isFileType(output, IMAGE_EXTENSIONS)
@@ -96,6 +107,7 @@ const isBatchResult = (outputs: unknown, varOutputs: any[]): boolean => {
 const ResultOutputs: FC<ResultOutputsProps> = ({
   outputs,
   varOutputs = [],
+  streaming,
 }) => {
   const isMultiple = Array.isArray(outputs) && varOutputs.length > 1
   const isBatch = isBatchResult(outputs, varOutputs)
@@ -106,6 +118,7 @@ const ResultOutputs: FC<ResultOutputsProps> = ({
         key={index}
         outputs={output}
         varOutputs={varOutputs}
+        streaming={streaming}
       />
     ))
   }
@@ -124,6 +137,7 @@ const ResultOutputs: FC<ResultOutputsProps> = ({
             type: 'text',
             variable_type: 'text',
           }}
+          streaming={streaming}
         />
       )
     })
@@ -133,6 +147,7 @@ const ResultOutputs: FC<ResultOutputsProps> = ({
     <ResultOutput
       output={outputs}
       varOutput={{ ...varOutputs[0] }}
+      streaming={streaming}
     />
   )
 

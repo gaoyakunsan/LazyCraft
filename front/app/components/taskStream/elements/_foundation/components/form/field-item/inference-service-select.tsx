@@ -8,7 +8,15 @@ import { ValueType, flattenTree, formatValueByType, traveTree } from './utils'
 import ModelSettingsModal, { type ModelSettings } from './components/model-settings-modal'
 import { Cascader } from '@/app/components/taskStream/elements/_foundation/components/form/base'
 import { get } from '@/infrastructure/api/base'
+import { getThinkingMeta } from '@/infrastructure/utils/thinking-meta'
 import Icon from '@/app/components/base/iconFont'
+
+// 只有以 OpenAI server 部署(/v1/ 结尾)的服务才有思考参数通道; 旧版 legacy 部署
+// (/generate 等结尾)收不到 chat_template_kwargs, 设置弹窗据此给出提示
+const isLegacyService = (url?: string | null) => {
+  const value = String(url || '')
+  return !!value && value !== '暂无数据' && !value.endsWith('/v1/')
+}
 
 const FieldItem: FC<Partial<FieldItemProps>> = ({
   disabled,
@@ -100,43 +108,78 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
 
       const currentFlattenedTreeData = flattenTree(currentTreeData)
       setFlattenedTreeData([...currentFlattenedTreeData])
-
-      const currentValue = formatValueByType(inputs.payload__inference_service, ValueType.String)
-      if (currentValue) {
-        const matchedService = currentFlattenedTreeData?.find(child => child.value === currentValue)
-        if (matchedService) {
-          const matchedKeys = matchedService?.keys || []
-          if (!inputs?.payload__inference_service_selected_keys?.length
-            || !inputs?.payload__jobid
-            || !inputs?.payload__token
-            || JSON.stringify(inputs?.payload__inference_service_selected_keys) !== JSON.stringify(matchedKeys)
-          ) {
-            onChange && onChange({
-              payload__inference_service: currentValue,
-              payload__inference_service_selected_keys: matchedKeys,
-              payload__jobid: matchedService?.jobId,
-              payload__token: matchedService?.token,
-              payload__base_model: matchedService?.base_model,
-              payload__deploy_method: matchedService?.deploy_method,
-              payload__url: matchedService?.url,
-            })
-          }
-        }
-        else {
-          onChange && onChange({
-            payload__inference_service: undefined,
-            payload__inference_service_selected_keys: [],
-            payload__jobid: undefined,
-            payload__token: undefined,
-            payload__base_model: undefined,
-            payload__deploy_method: undefined,
-            payload__url: undefined,
-          })
-        }
-      }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model_kind, inputs.payload__model_source])
+
+  // 把节点里选中的服务与就绪列表对齐。
+  // 服务重启后 vLLM 随机端口会变, 叶子值(AMS endpoint)跟着变: 依次按 服务 id -> 叶子值 -> 服务名 匹配,
+  // 匹配到就刷新节点里的快照字段, 并回填服务 id / 服务名(后端运行时按它们重新解析地址)。
+  const syncSelectedService = (treeData: any[]) => {
+    if (!treeData.length)
+      return
+    const currentValue = formatValueByType(inputs.payload__inference_service, ValueType.String)
+    // 只在叶子节点(具体服务)里找: 父节点是服务组, 它的 id 与服务 id 可能相同, 字段却是空的,
+    // 匹配到父节点会把节点里的模型名 / 地址刷成空值
+    const findLeaf = (predicate: (child: any) => boolean) =>
+      treeData.find(child => !Array.isArray(child.children) && predicate(child))
+    const matchedService = (inputs?.payload__service_id
+      ? findLeaf(child => String(child.id) === String(inputs.payload__service_id))
+      : undefined)
+      || (currentValue
+        ? findLeaf(child => child.value === currentValue)
+        : undefined)
+      || (inputs?.payload__service_name
+        ? findLeaf(child => child.label === inputs.payload__service_name)
+        : undefined)
+    if (matchedService) {
+      const matchedKeys = matchedService?.keys || []
+      if (!inputs?.payload__inference_service_selected_keys?.length
+        || !inputs?.payload__jobid
+        || !inputs?.payload__token
+        || !inputs?.payload__service_id
+        || inputs?.payload__inference_service !== matchedService?.value
+        || JSON.stringify(inputs?.payload__inference_service_selected_keys) !== JSON.stringify(matchedKeys)
+      ) {
+        onChange && onChange({
+          payload__inference_service: matchedService?.value,
+          payload__inference_service_selected_keys: matchedKeys,
+          payload__service_id: matchedService?.id,
+          payload__service_name: matchedService?.label,
+          payload__jobid: matchedService?.jobId,
+          payload__token: matchedService?.token,
+          payload__base_model: matchedService?.base_model,
+          payload__deploy_method: matchedService?.deploy_method,
+          payload__url: matchedService?.url,
+        })
+      }
+      return
+    }
+    if (!currentValue)
+      return
+    // 就绪列表里没有, 但节点记着是哪个服务: 服务可能只是被停了(列表只含 Ready), 保留绑定不清空
+    if (inputs?.payload__service_id || inputs?.payload__service_name)
+      return
+    onChange && onChange({
+      payload__inference_service: undefined,
+      payload__inference_service_selected_keys: [],
+      payload__service_id: undefined,
+      payload__service_name: undefined,
+      payload__jobid: undefined,
+      payload__token: undefined,
+      payload__base_model: undefined,
+      payload__deploy_method: undefined,
+      payload__url: undefined,
+    })
+  }
+
+  useEffect(() => {
+    // 调试中画布只读, 字段修改会被忽略: 列表就绪时、以及关闭调试(只读变为可编辑)后各对齐一次
+    if (readOnly)
+      return
+    syncSelectedService(flattenedTreeData)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flattenedTreeData, readOnly])
 
   // 处理设置保存
   const handleSettingsSave = (settings: ModelSettings) => {
@@ -145,6 +188,7 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
         payload__temperature: settings.temperature,
         payload__top_p: settings.top_p,
         payload__max_tokens: settings.max_tokens,
+        payload__enable_think: settings.enable_think || 'default',
       },
     })
     setIsModalVisible(false)
@@ -176,12 +220,13 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
               ...inputs,
               payload__inference_service: currentValue,
               payload__inference_service_selected_keys: val || [],
+              payload__service_id: matchedService?.id,
+              payload__service_name: matchedService?.label,
               payload__jobid: matchedService?.jobId,
               payload__token: matchedService?.token,
               payload__base_model: matchedService?.base_model,
               payload__deploy_method: matchedService?.deploy_method,
               payload__url: matchedService?.url,
-              payload__service_name: matchedService?.label,
             })
           }}
         />
@@ -206,9 +251,13 @@ const FieldItem: FC<Partial<FieldItemProps>> = ({
           temperature: inputs?.payload__model_generate_control?.payload__temperature,
           top_p: inputs?.payload__model_generate_control?.payload__top_p,
           max_tokens: inputs?.payload__model_generate_control?.payload__max_tokens,
+          enable_think: inputs?.payload__model_generate_control?.payload__enable_think,
         }}
         readOnly={readOnly}
         title="推理服务设置"
+        thinkingMeta={getThinkingMeta(inputs?.payload__base_model)}
+        // 旧版 /generate 部署的服务没有思考参数通道, 勾了也不生效, 需要重启服务
+        legacyService={isLegacyService(inputs?.payload__url)}
       />}
     </>
   )

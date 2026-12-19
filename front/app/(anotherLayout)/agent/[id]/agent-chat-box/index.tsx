@@ -334,7 +334,7 @@ const AgentChatBox = ({ agentId, sidebar, draft, currentChatId, onChatIdChange }
                             <div className={styles.chatWord}>
                               {((showLogic && isLazyllm && index === chatList.length - 1) || item.__useStream)
                                 ? (detailData?.result
-                                  ? <MarkdownRenderer content={detailData.result} />
+                                  ? <MarkdownRenderer content={detailData.result} streaming={!!detailData.isStreaming} />
                                   // ? <div dangerouslySetInnerHTML={{ __html: processContent(detailData.result) }} />
                                   : <div className={styles.dots}>
                                     正在回答

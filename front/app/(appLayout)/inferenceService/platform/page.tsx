@@ -6,6 +6,7 @@ import { useUpdateEffect } from 'ahooks'
 import style from './page.module.scss'
 import ChatModal from './chatModal'
 import LogModal from './logModal'
+import ApiCallModal from './api-call-modal'
 import ClassifyMode from '@/app/components/tagSelect/ClassifyMode'
 import CreatorSelect from '@/app/components/tagSelect/creatorSelect'
 import useRadioAuth from '@/shared/hooks/use-radio-auth'
@@ -52,6 +53,8 @@ const InferenceService = () => {
   const [isView, setIsView] = useState(false)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [visible, setVisible] = useState(false)
+  const [apiInfo, setApiInfo] = useState<any>({})
+  const [apiModalVisible, setApiModalVisible] = useState(false)
   const [list, setList] = useState<any>([])
   const [btnLoading, setBtnLoading] = useState(false)
   const [modelType, setModelType] = useState('localLLM')
@@ -340,6 +343,12 @@ const InferenceService = () => {
     setVisible(true)
   }
 
+  const openApiCall = (e, item) => {
+    e.stopPropagation()
+    setApiInfo(item)
+    setApiModalVisible(true)
+  }
+
   const openLog = (e, item) => {
     e.stopPropagation()
     setLogService(item)
@@ -432,6 +441,7 @@ const InferenceService = () => {
                           <div className={style.actionSty}>
                             <Button type='link' size='small' onClick={e => openLog(e, ite)}>日志</Button>
                             {item?.model_type === 'localLLM' && <Button disabled={ite?.status !== 'Ready'} type='link' size='small' onClick={e => openTest(e, ite)}>测试</Button>}
+                            {item?.model_type === 'localLLM' && <Button disabled={ite?.status !== 'Ready'} type='link' size='small' onClick={e => openApiCall(e, ite)}>API</Button>}
                             {canEdit(item?.user_id) && <span>
                               {
                                 ite?.status === 'Cancelled'
@@ -603,6 +613,7 @@ const InferenceService = () => {
           </div>
         </Modal>
         <ChatModal agentId={testInfo?.id} modelName={testInfo?.name} visible={visible} onOk={() => setVisible(false)} onCancel={() => setVisible(false)} />
+        <ApiCallModal serviceId={apiInfo?.id} serviceName={apiInfo?.name} visible={apiModalVisible} onClose={() => setApiModalVisible(false)} />
         <LogModal open={!!logService} serviceId={logService?.id ?? null} serviceName={logService?.name ?? ''} onClose={() => setLogService(null)} />
       </div>
     </Spin>
