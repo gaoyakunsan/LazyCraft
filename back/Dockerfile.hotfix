@@ -1,0 +1,28 @@
+# 后端热修镜像: 在已构建好的后端镜像之上只替换应用源码, 并追加 BASE_IMAGE 构建之后新增的 lazyllm 补丁。
+#
+# 适用场景: 依赖层(requirements.txt / LazyLLM 子模块 / scoamp whl)自 BASE_IMAGE 构建以来没有变化,
+# 且本机没有构建缓存 —— 按 Dockerfile 全量重建要重装全部依赖, 耗时很长。
+# 依赖有任何变化请按 Dockerfile 全量重建, 不要用本文件。
+#
+# 构建(在 back/ 目录下):
+#   docker build -f Dockerfile.hotfix \
+#     --build-arg BASE_IMAGE=lazycraft/lazycraft-back:front-src \
+#     --build-arg COMMIT_SHA=$(git rev-parse --short HEAD) \
+#     -t lazycraft/lazycraft-back:<tag> .
+#
+# 维护约定: Dockerfile 里每新增一个补丁步骤, 这里要同步追加一条(只重放 BASE_IMAGE 之后新增的;
+# 早期补丁脚本的幂等判断不完整, 全量重放会误报失败)。
+ARG BASE_IMAGE=lazycraft/lazycraft-back:front-src
+FROM ${BASE_IMAGE}
+ARG COMMIT_SHA
+ENV COMMIT_SHA=${COMMIT_SHA}
+
+# 与 Dockerfile 的源码层保持一致
+COPY src /app/src
+COPY build_so/encrypt.py /app/build_so/
+COPY src/docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# front-src(2026-12-17 构建)之后新增的 lazyllm 补丁
+COPY patches/patch_lazyllm_openai_thinking.py /tmp/patch_lazyllm_openai_thinking.py
+RUN python /tmp/patch_lazyllm_openai_thinking.py && rm -f /tmp/patch_lazyllm_openai_thinking.py

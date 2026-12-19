@@ -132,6 +132,11 @@ RUN python /tmp/patch_lazyllm_npu_launcher.py
 COPY patches/patch_lazyllm_pipefail_exitcode.py /tmp/patch_lazyllm_pipefail_exitcode.py
 RUN python /tmp/patch_lazyllm_pipefail_exitcode.py
 
+# 推理服务切 vLLM OpenAI server 后的思考开关适配:TrainableModule URL 归一化补上
+# /v1/chat/interactive,legacy standard 路径丢弃 chat_template_kwargs(否则触发未知参数断言)
+COPY patches/patch_lazyllm_openai_thinking.py /tmp/patch_lazyllm_openai_thinking.py
+RUN python /tmp/patch_lazyllm_openai_thinking.py
+
 EXPOSE 8087
 
 WORKDIR /app/src
