@@ -6,6 +6,11 @@ ENV COMMIT_SHA=${COMMIT_SHA}
 RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories \
     && apk add --no-cache tzdata bash
 
+# 统一 npm 镜像源: 默认的 registry.yarnpkg.com / registry.npmjs.org 在部署网络下不可达。
+# 必须放在 base 阶段, 依赖安装和运行阶段的 yarn global add pm2 都要用。
+RUN yarn config set registry https://registry.npmmirror.com/ \
+    && npm config set registry https://registry.npmmirror.com/
+
 WORKDIR /app/web
 
 
@@ -14,8 +19,7 @@ FROM base AS deps
 
 COPY package.json ./
 
-RUN yarn config set registry  https://registry.npmmirror.com/ \ 
-    && npm install --registry https://registry.npmmirror.com/ \
+RUN npm install \
     && yarn cache clean
 
 # build resources
