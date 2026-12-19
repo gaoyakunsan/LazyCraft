@@ -1,3 +1,4 @@
+import copy
 import os
 import time
 import asyncio
@@ -13,6 +14,74 @@ from lazyllm import FastapiApp as app
 from ..services import ServerBase
 
 DEFAULT_TOKEN = 'default_token'
+
+
+def _infer_openai_enabled():
+    """推理服务是否以 vLLM OpenAI server 部署, 默认开。
+
+    LAZYLLM_INFER_OPENAI_API 置 0/false/no/off 可整体回滚到 legacy /generate;
+    关闭后 chat_template_kwargs 等参数不再生效。
+    """
+    return os.getenv('LAZYLLM_INFER_OPENAI_API', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _reasoning_parser_for(model_name):
+    """思考型对话模型的 vLLM --reasoning-parser 选型, 其余返回 None。
+
+    只认对话 LLM: embedding / rerank / VL / 全模态 / 语音 / Coder 系列没有思考能力,
+    其中多数也不走 vLLM, 误加该启动参数会让服务起不来。
+    """
+    name = (model_name or '').lower().split('/')[-1]
+    if any(token in name for token in ('embedding', 'reranker', 'embed', 'vl', 'omni', 'coder', 'tts', 'asr', 'audio', 'speech')):
+        return None
+    if name.startswith(('qwen3', 'qwq')):
+        return 'qwen3'
+    if name.startswith(('deepseek-r1', 'deepseek_r1', 'deepseek-v3.1', 'deepseek_v3.1',
+                        'deepseek-v3.2', 'deepseek_v3.2')):
+        return 'deepseek_r1'
+    return None
+
+
+def _build_infer_module(job, save_root):
+    """构建待启动的推理模块, 返回 (module, hypram); hypram 只用于落库展示。
+
+    不在这里启动进程: 真正实例化部署器发生在 module.start(), 这里只决定部署参数。
+    """
+    # 基础部署参数(所有部署器都认), 与 LazyLLM 上游 InferServer 一致。
+    # vLLM 专用参数不能放在这里: Infinity(embedding/rerank)、LMDeploy(VLM/Omni) 等部署器
+    # 不认 block_size(实例化部署器即 AssertionError), --no-enable-* 也不是它们的 CLI 参数,
+    # 混着传会让这些服务起不来。
+    hypram = dict(launcher=lazyllm.launchers.remote(sync=False, ngpus=job.num_gpus, retry=3), log_path=save_root,
+                  tp=job.num_gpus)
+
+    m = lazyllm.TrainableModule(job.model_name, use_model_map=False)\
+        .deploy_method((getattr(lazyllm.deploy, job.framework), hypram))
+    # 平台启动服务时不传 framework(恒为 auto), 部署器由 AutoDeploy 按模型类型解析:
+    # 必须看解析结果 m._deploy_type(TrainableModule 是包装类, 与部署记录里的 deploy_method 同源),
+    # 是 vLLM 才补 vLLM 专用参数。部署参数直接补进已解析好的模块, 不重复构建
+    # (每次构建都会做一次模型类型解析: 读本地模型目录 / 查模型源)。
+    if m._deploy_type is lazyllm.deploy.Vllm:
+        # Ascend(910B4 + CANN 8.2.RC1)稳定性配置:
+        # - block_size=128:vllm-ascend 对 chunked prefill/prefix caching 的要求;
+        # - options_keys 传 --no-enable-chunked-prefill / --no-enable-prefix-caching
+        #   (vllm 0.11 布尔参数只接受裸 flag,不吃 =False):长 prompt(如 RAG 上下文)
+        #   触发 chunked prefill 时走 TND layout + Page Attention 路径,该 CANN 版本
+        #   融合注意力算子不支持(E89999),第一条长文本推理即打崩引擎。
+        #   普通整段 prefill 路径已实测可用;待 CANN/vllm-ascend 升级后可再开启。
+        vllm_args = dict(block_size=128, options_keys=['no-enable-chunked-prefill', 'no-enable-prefix-caching'])
+        if _infer_openai_enabled():
+            # 切 vLLM OpenAI server: chat_template_kwargs 等参数从这里才有传参通道
+            vllm_args['openai_api'] = True
+            parser = _reasoning_parser_for(job.model_name)
+            if parser:
+                # parse_options_keys 逐项加 --, 故用 key=value 形式
+                vllm_args['options_keys'].append(f'reasoning-parser={parser}')
+        hypram.update(copy.deepcopy(vllm_args))  # 落库展示用
+        # 只补 vLLM 专用的增量键: 模块构建时 tp 已被映射成 tensor_parallel_size,
+        # 用整个 hypram 回填会把 tp 带回去, 部署器实例化时报 unexpected keys
+        m._impl._deploy_args.update(vllm_args)
+    return m, hypram
+
 
 class _JobDescription(BaseModel):
     service_name: str
@@ -145,18 +214,7 @@ class InferServer(ServerBase):
         save_root = os.path.join(lazyllm.config['infer_log_root'], token, job_id)
         os.makedirs(save_root, exist_ok=True)
         # wait 5 minutes for launch cmd
-        # Ascend(910B4 + CANN 8.2.RC1)稳定性配置:
-        # - block_size=128:vllm-ascend 对 chunked prefill/prefix caching 的要求;
-        # - options_keys 传 --no-enable-chunked-prefill / --no-enable-prefix-caching
-        #   (vllm 0.11 布尔参数只接受裸 flag,不吃 =False):长 prompt(如 RAG 上下文)
-        #   触发 chunked prefill 时走 TND layout + Page Attention 路径,该 CANN 版本
-        #   融合注意力算子不支持(E89999),第一条长文本推理即打崩引擎。
-        #   普通整段 prefill 路径已实测可用;待 CANN/vllm-ascend 升级后可再开启。
-        hypram = dict(launcher=lazyllm.launchers.remote(sync=False, ngpus=job.num_gpus, retry=3), log_path=save_root,
-                      tp=job.num_gpus, block_size=128,
-                      options_keys=['no-enable-chunked-prefill', 'no-enable-prefix-caching'])
-        m = lazyllm.TrainableModule(job.model_name, use_model_map=False)\
-            .deploy_method((getattr(lazyllm.deploy, job.framework), hypram))
+        m, hypram = _build_infer_module(job, save_root)
 
         # Launch Deploy:
         thread = threading.Thread(target=m.start)

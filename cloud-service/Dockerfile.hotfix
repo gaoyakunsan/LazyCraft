@@ -1,0 +1,15 @@
+# cloud-service 热修镜像: 在已构建好的 NPU 镜像之上, 只替换发生变更的 lazyllm 源码文件。
+#
+# 适用场景: 基础镜像 lazycraft/cloud-service-base 不在本机(无法按 Dockerfile 全量重建),
+# 但 lazyllm 源码层有改动需要生效。构建(在 cloud-service/ 目录下):
+#   docker build -f Dockerfile.hotfix \
+#     --build-arg BASE_IMAGE=lazycraft/cloud-service:0b1a31c-npu \
+#     -t lazycraft/cloud-service:<tag> .
+#
+# 约束: 这里覆盖的文件之外, 仓库 lazyllm/ 目录必须与 BASE_IMAGE 里的源码一致;
+#       lazyllm 大范围改动、或 CANN / vllm-ascend 依赖变化, 请按 Dockerfile 全量重建。
+ARG BASE_IMAGE=lazycraft/cloud-service:0b1a31c-npu
+FROM ${BASE_IMAGE}
+
+COPY lazyllm/tools/infer_service/serve.py /opt/miniconda3/envs/lazyllm/lib/python3.10/site-packages/lazyllm/tools/infer_service/serve.py
+RUN find /opt/miniconda3/envs/lazyllm/lib/python3.10/site-packages/lazyllm/tools/infer_service -name '__pycache__' -type d -exec rm -rf {} +
