@@ -25,7 +25,6 @@ from core.restful import Resource
 from libs.filetools import FileTools
 from libs.http_exception import CommonError
 from libs.login import login_required
-from models.model_account import Account
 from parts.app.refer_service import ReferManager
 from parts.knowledge_base.fields import file_fields
 from parts.logs import Action, LogService, Module
@@ -491,8 +490,10 @@ class modelHubDeleteApi(Resource):
 class ModelDeleteDownloadPreviewApi(Resource):
     """删除已下载模型预览接口。
 
-    返回校验链结果(reasons)、推理服务使用情况(usage)与磁盘占用,
-    供前端删除确认弹窗展示;数据口径与 /mh/list 的 infer_usage 一致。
+    登录用户均可调用(内置清单的下载产物是全局共享副本,能下载即能删除;
+    引用安全由校验链保证)。返回校验链结果(reasons)、推理服务使用情况
+    (usage)与磁盘占用,供前端删除确认弹窗展示;数据口径与 /mh/list
+    的 infer_usage 一致。
     """
 
     @login_required
@@ -501,8 +502,6 @@ class ModelDeleteDownloadPreviewApi(Resource):
         parser.add_argument("model_id", type=int, required=True, location="json")
         data = parser.parse_args()
 
-        if current_user.id != Account.get_administrator_id():
-            raise CommonError("仅管理员可删除已下载模型")
         model = Lazymodel.query.get(data["model_id"])
         if model is None or model.deleted_flag != 0:
             raise CommonError("模型不存在")
@@ -526,8 +525,6 @@ class ModelDeleteDownloadApi(Resource):
         parser.add_argument("confirm", type=bool, default=False, location="json")
         data = parser.parse_args()
 
-        if current_user.id != Account.get_administrator_id():
-            raise CommonError("仅管理员可删除已下载模型")
         if not data["confirm"]:
             raise CommonError("缺少删除确认(confirm=true)")
         model = Lazymodel.query.get(data["model_id"])
@@ -536,6 +533,27 @@ class ModelDeleteDownloadApi(Resource):
         if model.model_type != "local" or not model.builtin_flag:
             raise CommonError("仅支持删除内置清单的已下载模型")
         return delete_service.execute_delete(model, current_user.id)
+
+
+class ModelCancelDownloadApi(Resource):
+    """取消下载中的模型接口(二期第 2 项)。
+
+    设置 redis 取消标记,下载循环在 1 秒内感知并终止下载子进程,
+    模型回到「未下载」态。取消标记带 TTL,下载收尾时清理。
+    """
+
+    @login_required
+    def post(self, model_id):
+        from .download_control import is_cancelled, request_cancel
+
+        model = Lazymodel.query.get(model_id)
+        if model is None or model.deleted_flag != 0:
+            raise CommonError("模型不存在")
+        if model.model_status != ModelStatus.DOWNLOAD.value:
+            raise CommonError("该模型不在下载中")
+        if request_cancel(model_id):
+            return {"message": "取消请求已发送"}
+        raise CommonError("取消请求写入失败,请稍后再试")
 
 
 class modelIconUploadApi(Resource):
@@ -1013,6 +1031,7 @@ api.add_resource(modelHubUpdateApi, "/mh/update")
 api.add_resource(modelHubDeleteApi, "/mh/delete")
 api.add_resource(ModelDeleteDownloadPreviewApi, "/mh/delete_download/preview")
 api.add_resource(ModelDeleteDownloadApi, "/mh/delete_download")
+api.add_resource(ModelCancelDownloadApi, "/mh/cancel_download/<int:model_id>")
 api.add_resource(modelIconUploadApi, "/mh/upload/icon")
 api.add_resource(modelHubUploadFileChunkApi, "/mh/upload/chunk")
 api.add_resource(modelHubUploadFileMergeApi, "/mh/upload/merge")

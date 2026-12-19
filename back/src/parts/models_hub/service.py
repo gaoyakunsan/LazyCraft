@@ -41,8 +41,8 @@ from parts.tag.tag_service import TagService
 from utils.util_database import db
 
 from . import fields
-from .model import (Lazymodel, LazyModelConfigInfo, LazymodelOnlineModels,
-                    ModelStatus)
+from .download_control import DownloadCancelled, clear_cancel, is_cancelled
+from .model import (Lazymodel, LazyModelConfigInfo, LazymodelOnlineModels,                    ModelStatus)
 from .model_list import model_card_kinds, model_kinds
 from .websocket_handle import send_ms
 
@@ -1324,14 +1324,60 @@ class ModelService:
 
         try:
             if model_from in ["huggingface", "modelscope"]:
-                manage = ModelManager(model_source=model_from, token=access_tokens)
-                if access_tokens:
-                    token_validate = manage.validate_token()
-                    if not token_validate:
-                        raise CommonError("access token 无效")
+                # 下载放到 spawn 子进程执行:取消 = 终止子进程(lazyllm 下载器的
+                # 进度 callback 跑在轮询线程且异常被吞,无法据此中断,见
+                # download_control.py 模块注释)。进度经 Pipe 回传后推 websocket。
+                import multiprocessing
+
+                if is_cancelled(id):
+                    clear_cancel(id)  # 上一次取消的残留标记,直接清掉重新开始
+                ctx = multiprocessing.get_context("spawn")
+                parent_conn, child_conn = ctx.Pipe()
+                proc = ctx.Process(
+                    target=run_download_child,
+                    args=(model_key, model_from, access_tokens, child_conn),
+                    daemon=True,
+                )
+                proc.start()
+                child_conn.close()  # 主进程不再持有子进程端,避免管道悬挂
 
                 logging.info(f"开始下载模型: {model_key} from {model_from}")
-                res = manage.download(model_key, call_back)
+                res = None
+                child_error = None
+                while True:
+                    if is_cancelled(id):
+                        proc.terminate()
+                        proc.join(timeout=10)
+                        logging.info(f"模型下载已取消: {model_key} from {model_from}")
+                        raise DownloadCancelled()
+                    if parent_conn.poll(timeout=1):
+                        msg = parent_conn.recv()
+                        if msg["type"] == "progress":
+                            call_back(msg["n"], msg["total"])
+                        elif msg["type"] == "done":
+                            res = msg["result"]
+                            break
+                        else:
+                            child_error = msg.get("message") or "下载失败"
+                            break
+                    elif not proc.is_alive():
+                        # 子进程退出:把管道里剩余消息收完
+                        while parent_conn.poll(timeout=0):
+                            msg = parent_conn.recv()
+                            if msg["type"] == "progress":
+                                call_back(msg["n"], msg["total"])
+                            elif msg["type"] == "done":
+                                res = msg["result"]
+                            elif child_error is None:
+                                child_error = msg.get("message") or "下载失败"
+                        break
+                proc.join(timeout=30)
+                if is_cancelled(id):
+                    raise DownloadCancelled()
+                if res is None and child_error is None:
+                    child_error = "下载进程异常退出"
+                if child_error:
+                    raise CommonError(child_error)
                 logging.info(
                     f"模型下载完成: {model_key} from {model_from}, 结果: {res}"
                 )
@@ -1415,6 +1461,15 @@ class ModelService:
             else:
                 raise ValueError(f"Invalid source: {model_from}")
 
+        except DownloadCancelled:
+            # 用户取消:回到「未下载」态(区别于失败),缓存分片下次下载可续用
+            db.session.remove()
+            model = Lazymodel.query.get(id)
+            model.model_status = ModelStatus.START.value
+            model.download_message = "下载已取消"
+            db.session.commit()
+            logging.info(f"模型下载已取消.{model_key} from {model_from}")
+            call_back(1, 1, status=ModelStatus.START.value)
         except Exception as e:
             logging.exception(e)
             model.model_status = ModelStatus.FAILED.value
@@ -1423,6 +1478,7 @@ class ModelService:
             logging.info(f"模型下载失败.{model_key} from {model_from}, 异常: {e}")
 
             call_back(1, 1, status=ModelStatus.FAILED.value)
+        clear_cancel(id)
 
     def upload_file_chunk(self, file, filename, file_dir, chunk_number, total_chunks):
         """
