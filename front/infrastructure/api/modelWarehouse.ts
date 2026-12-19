@@ -39,3 +39,13 @@ export const getModelInfo: Fetcher<BaseResponse, { url: string; options: { param
 export const getModelListNew: Fetcher<BaseResponse, { url: string; body: any }> = ({ url, body }) => {
   return post<BaseResponse>(url, { body })
 }
+
+// 删除已下载模型: 预览(校验链结果 + 使用情况 + 磁盘占用)
+export const deleteDownloadPreview: Fetcher<BaseResponse, { url: string; body: any }> = ({ url, body }) => {
+  return post<BaseResponse>(url, { body })
+}
+
+// 删除已下载模型: 执行(需 confirm: true)
+export const deleteDownload: Fetcher<BaseResponse, { url: string; body: any }> = ({ url, body }) => {
+  return post<BaseResponse>(url, { body })
+}

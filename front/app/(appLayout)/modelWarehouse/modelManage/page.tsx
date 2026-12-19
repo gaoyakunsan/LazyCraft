@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { RadioChangeEvent } from 'antd'
-import { Button, Col, Empty, Form, Input, Popconfirm, Radio, Row, Select, Spin, Tag, Tooltip } from 'antd'
+import { Button, Col, Empty, Form, Input, Modal, Popconfirm, Popover, Radio, Row, Select, Spin, Tag, Tooltip } from 'antd'
 import { useRouter } from 'next/navigation'
 import ProcessCom from '../components/processCom'
 import ModelList from './ModelListModal'
@@ -12,7 +12,8 @@ import styles from './page.module.scss'
 import Toast, { ToastTypeEnum } from '@/app/components/base/flash-notice'
 import HoverGuide from '@/app/components/base/hover-tip-pro'
 import IconFont from '@/app/components/base/iconFont'
-import { deleteModel, getModelListNew } from '@/infrastructure/api/modelWarehouse'
+import { deleteDownload, deleteDownloadPreview, deleteModel, getModelListNew } from '@/infrastructure/api/modelWarehouse'
+import { formatBytes, formatUsageBadge, formatUsageRows, shouldShowUsageBadge } from '@/infrastructure/utils/model-usage'
 import { useApplicationContext } from '@/shared/hooks/app-context'
 import { usePermitCheck } from '@/app/components/app/permit-check'
 import TagMode from '@/app/components/tagSelect/TagMode'
@@ -92,6 +93,11 @@ const ModelWarehouse = () => {
   const [searchVal, setSearchVal] = useState('')
   const [sName, setSName] = useState('')
   const [selectTags, setSelectTags] = useState([]) as any
+  // 删除已下载模型: 弹窗状态(preview 结果 + 提交中)
+  const [deleteTarget, setDeleteTarget] = useState<any>(null)
+  const [deletePreview, setDeletePreview] = useState<any>(null)
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false)
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false)
   const { userSpecified, permitData } = useApplicationContext()
   const { hasPermit } = usePermitCheck()
   const isMine = userSpecified?.tenant?.status === 'private' ? 'private' : 'public'
@@ -113,6 +119,45 @@ const ModelWarehouse = () => {
     await deleteModel({ url: '/mh/delete', body: { model_id: item.id, qtype: category, namespace: isMine } })
     Toast.notify({ type: ToastTypeEnum.Success, message: '删除成功' })
     getCardList()
+  }
+  // 删除已下载模型: 先拉校验链预览,弹窗展示原因/磁盘占用后再确认执行
+  const closeDeleteModal = () => {
+    setDeleteTarget(null)
+    setDeletePreview(null)
+  }
+  const handleDeleteDownloadClick = async (item: any, e) => {
+    e.stopPropagation()
+    setDeleteTarget(item)
+    setDeletePreview(null)
+    setDeletePreviewLoading(true)
+    try {
+      const res = await deleteDownloadPreview({ url: '/mh/delete_download/preview', body: { model_id: item.id } })
+      setDeletePreview(res)
+    }
+    catch {
+      // 失败原因已由请求层统一 Toast,这里只复位弹窗
+      setDeleteTarget(null)
+    }
+    finally {
+      setDeletePreviewLoading(false)
+    }
+  }
+  const handleDeleteDownloadConfirm = async () => {
+    if (!deleteTarget)
+      return
+    setDeleteSubmitting(true)
+    try {
+      await deleteDownload({ url: '/mh/delete_download', body: { model_id: deleteTarget.id, confirm: true } })
+      Toast.notify({ type: ToastTypeEnum.Success, message: '删除中' })
+      closeDeleteModal()
+      getCardList()
+    }
+    catch {
+      // 失败原因已由请求层统一 Toast
+    }
+    finally {
+      setDeleteSubmitting(false)
+    }
   }
   const onChange = ({ target: { value } }: RadioChangeEvent) => {
     pageCache.setTab({ name: pageCache.category.modelKind, key: value })
@@ -281,8 +326,24 @@ const ModelWarehouse = () => {
                                       </Tag>
                                     </HoverGuide>
                                   }
+                                  {
+                                    item?.model_type === 'local' && item.model_status == 5 && <Tag color="processing">
+                                      删除中
+                                    </Tag>
+                                  }
                                 </div>
                               </div>
+                              {shouldShowUsageBadge(item)
+                                && <Popover
+                                  placement="bottomLeft"
+                                  content={
+                                    <div className={styles.usagePopover}>
+                                      {formatUsageRows(item.infer_usage).map((row, i) => <div key={i}>{row}</div>)}
+                                    </div>
+                                  }
+                                >
+                                  <div className={styles.usageBadge}>{formatUsageBadge(item.infer_usage)}</div>
+                                </Popover>}
                             </div>
                           </div>
                           {item.model_type === 'online'
@@ -312,20 +373,30 @@ const ModelWarehouse = () => {
                               item.model_list && <TagContainer tags={item.model_list.map(item => item.model_key)} />
                             }
                           </div>
-                          {canDelete(item?.user_id)
+                          {canDelete(item?.user_id) && item.model_status != 5
                             && <div onClick={e => e.stopPropagation()}>
-                              <Popconfirm
-                                title="提示"
-                                description="是否确认删除"
-                                onConfirm={e => handleDelete(item, e)}
-                                onCancel={e => e.stopPropagation()}
-                                okText="是"
-                                cancelText="否"
-                              >
-                                <div className={`${styles.iconWrap} ${styles.actionsIcon}`} onClick={e => e.stopPropagation()}>
-                                  <IconFont type='icon-shanchu1' />
-                                </div>
-                              </Popconfirm>
+                              {(item.model_type === 'local' && (item.model_status == 3 || item.model_status == 4))
+                                ? (
+                                  <Tooltip title="删除本地下载" placement="bottom">
+                                    <div className={`${styles.iconWrap} ${styles.actionsIcon}`} onClick={e => handleDeleteDownloadClick(item, e)}>
+                                      <IconFont type='icon-shanchu1' />
+                                    </div>
+                                  </Tooltip>
+                                )
+                                : (
+                                  <Popconfirm
+                                    title="提示"
+                                    description="是否确认删除"
+                                    onConfirm={e => handleDelete(item, e)}
+                                    onCancel={e => e.stopPropagation()}
+                                    okText="是"
+                                    cancelText="否"
+                                  >
+                                    <div className={`${styles.iconWrap} ${styles.actionsIcon}`} onClick={e => e.stopPropagation()}>
+                                      <IconFont type='icon-shanchu1' />
+                                    </div>
+                                  </Popconfirm>
+                                )}
                             </div>
                           }
                         </div>
@@ -343,6 +414,53 @@ const ModelWarehouse = () => {
       <ModelList visible={showModelList} tags={tags} onClose={() => setShowModelList(false)}></ModelList>
       <CreateModal visible={showCreateModule} modelType={type === 'all' ? 'local' : type} onClose={() => setShowCreateModule(false)} onSuccess={handleCreateSuccess} gettaglist={selectRef?.current?.getList}></CreateModal>
       <EditModel visible={showEditModule} data={item} onClose={() => setShowEditModule(false)} onSuccess={handleEditSuccess}></EditModel>
+      <Modal
+        open={!!deleteTarget}
+        title={`删除已下载模型${deleteTarget ? `:${deleteTarget.model_name}` : ''}`}
+        onCancel={closeDeleteModal}
+        footer={null}
+        width={520}
+        destroyOnClose
+      >
+        {deletePreviewLoading
+          ? <Spin style={{ display: 'block', margin: '48px auto' }} />
+          : deletePreview && !deletePreview.allowed
+            ? (
+              <div>
+                <div className={styles.deleteSectionTitle}>该模型当前无法删除:</div>
+                <ul className={styles.deleteReasons}>
+                  {deletePreview.reasons?.map((r: string, i: number) => <li key={i}>{r}</li>)}
+                </ul>
+                <div style={{ textAlign: 'right', marginTop: 16 }}>
+                  <Button onClick={closeDeleteModal}>知道了</Button>
+                </div>
+              </div>
+            )
+            : deletePreview
+              ? (
+                <div>
+                  <p style={{ marginTop: 0 }}>
+                    将永久删除本地文件,预计释放 <b>{formatBytes(deletePreview.disk_size)}</b>;
+                    内置清单将回到「未下载」态,之后可重新下载。
+                  </p>
+                  {(deletePreview.usage?.services?.length > 0)
+                    && (
+                      <div>
+                        <div className={styles.deleteSectionTitle}>该模型正被以下推理服务使用:</div>
+                        <ul className={styles.deleteReasons}>
+                          {formatUsageRows(deletePreview.usage).map((row, i) => <li key={i}>{row}</li>)}
+                        </ul>
+                        <p>删除后相关服务将无法再启动,请先停止或删除这些服务。</p>
+                      </div>
+                    )}
+                  <div style={{ textAlign: 'right', marginTop: 16 }}>
+                    <Button onClick={closeDeleteModal} style={{ marginRight: 8 }}>取消</Button>
+                    <Button type="primary" danger loading={deleteSubmitting} onClick={handleDeleteDownloadConfirm}>确认删除</Button>
+                  </div>
+                </div>
+              )
+              : null}
+      </Modal>
     </div >
   )
 }

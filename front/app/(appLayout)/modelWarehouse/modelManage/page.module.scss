@@ -304,3 +304,34 @@
     cursor: pointer;
   }
 }
+// 模型卡片使用情况角标(设计文档 docs/model-delete-usage-design.md §7.2)
+.usageBadge {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--pulse-accent);
+  cursor: default;
+  width: fit-content;
+}
+
+.usagePopover {
+  max-width: 360px;
+  line-height: 1.8;
+  word-break: break-all;
+}
+
+// 删除确认弹窗: 引用原因列表
+.deleteSectionTitle {
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.deleteReasons {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  line-height: 1.9;
+  color: var(--pulse-secondary, #666);
+
+  li {
+    list-style: disc;
+  }
+}
