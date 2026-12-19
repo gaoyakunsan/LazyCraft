@@ -66,6 +66,9 @@ class ReferManager:
     def is_model_refered(cls, _id):
         """检查模型是否被引用。
 
+        存量 workrefer.target_id 存的是模型名(如 'qwen-tts'),只按 str(id)
+        精确匹配会漏判;这里按 id/model_name/model_key 三值匹配。
+
         Args:
             _id (int|str): 模型ID。
 
@@ -75,7 +78,24 @@ class ReferManager:
         Raises:
             None
         """
-        return cls._base_exists("model", _id)
+        target_ids = [str(_id)]
+        try:
+            from parts.models_hub.model import Lazymodel
+
+            model = Lazymodel.query.get(_id)
+        except Exception:
+            model = None
+        if model is not None:
+            for value in (model.model_name, model.model_key):
+                if value:
+                    target_ids.append(str(value))
+        instance = WorkflowRefer.query.filter(
+            WorkflowRefer.target_type == "model",
+            WorkflowRefer.target_id.in_(target_ids),
+        ).first()
+        if instance:
+            return instance
+        return False
 
     @classmethod
     def is_tool_refered(cls, _id):

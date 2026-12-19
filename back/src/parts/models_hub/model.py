@@ -136,6 +136,9 @@ class ModelStatus(Enum):
     DOWNLOAD = 2
     SUCCESS = 3
     FAILED = 4
+    # 删除中(瞬态):删除已下载模型时,后台 rename→rmtree 期间的状态。
+    # 容器重启可能残留,由 CLI `mh-delete-cleanup` 按磁盘实况回退(见 delete_service)。
+    DELETING = 5
 
 
 class Lazymodel(db.Model):

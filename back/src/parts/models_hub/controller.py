@@ -25,13 +25,14 @@ from core.restful import Resource
 from libs.filetools import FileTools
 from libs.http_exception import CommonError
 from libs.login import login_required
+from models.model_account import Account
 from parts.app.refer_service import ReferManager
 from parts.knowledge_base.fields import file_fields
 from parts.logs import Action, LogService, Module
 from parts.tag.model import ChoiceTag
 from parts.urls import api
 
-from . import fields
+from . import delete_service, fields
 from .model import Lazymodel, LazymodelOnlineModels, ModelStatus
 from .model_list import online_model_list
 from .service import ModelService
@@ -91,6 +92,8 @@ class modelHubListApi(Resource):
         g.qtype = args["qtype"]
         g.current_user = current_user
         pagination = ModelService(current_user).get_pagination(args)
+        # 卡片使用情况角标(设计文档 §5.4):与删除预览共用聚合,查询失败不影响列表
+        delete_service.attach_infer_usage(pagination.items)
         return marshal(pagination, fields.model_pagination_fields)
 
 
@@ -483,6 +486,56 @@ class modelHubDeleteApi(Resource):
             return {"message": "success"}
         else:
             return {"message": "failed"}
+
+
+class ModelDeleteDownloadPreviewApi(Resource):
+    """删除已下载模型预览接口。
+
+    返回校验链结果(reasons)、推理服务使用情况(usage)与磁盘占用,
+    供前端删除确认弹窗展示;数据口径与 /mh/list 的 infer_usage 一致。
+    """
+
+    @login_required
+    def post(self):
+        parser = reqparse.RequestParser()
+        parser.add_argument("model_id", type=int, required=True, location="json")
+        data = parser.parse_args()
+
+        if current_user.id != Account.get_administrator_id():
+            raise CommonError("仅管理员可删除已下载模型")
+        model = Lazymodel.query.get(data["model_id"])
+        if model is None or model.deleted_flag != 0:
+            raise CommonError("模型不存在")
+        if model.model_type != "local" or not model.builtin_flag:
+            raise CommonError("仅支持删除内置清单的已下载模型")
+        return delete_service.preview_delete(model)
+
+
+class ModelDeleteDownloadApi(Resource):
+    """删除已下载模型执行接口。
+
+    校验链通过后置 model_status=DELETING(5) 并起后台任务
+    (rename-then-rmtree);内置行回到「未下载」态,支持再次下载,
+    重新下载后推理按模型名重新解析目录即可恢复。
+    """
+
+    @login_required
+    def post(self):
+        parser = reqparse.RequestParser()
+        parser.add_argument("model_id", type=int, required=True, location="json")
+        parser.add_argument("confirm", type=bool, default=False, location="json")
+        data = parser.parse_args()
+
+        if current_user.id != Account.get_administrator_id():
+            raise CommonError("仅管理员可删除已下载模型")
+        if not data["confirm"]:
+            raise CommonError("缺少删除确认(confirm=true)")
+        model = Lazymodel.query.get(data["model_id"])
+        if model is None or model.deleted_flag != 0:
+            raise CommonError("模型不存在")
+        if model.model_type != "local" or not model.builtin_flag:
+            raise CommonError("仅支持删除内置清单的已下载模型")
+        return delete_service.execute_delete(model, current_user.id)
 
 
 class modelIconUploadApi(Resource):
@@ -958,6 +1011,8 @@ api.add_resource(
 api.add_resource(ModelHubModelsTreeApi, "/mh/models_tree")
 api.add_resource(modelHubUpdateApi, "/mh/update")
 api.add_resource(modelHubDeleteApi, "/mh/delete")
+api.add_resource(ModelDeleteDownloadPreviewApi, "/mh/delete_download/preview")
+api.add_resource(ModelDeleteDownloadApi, "/mh/delete_download")
 api.add_resource(modelIconUploadApi, "/mh/upload/icon")
 api.add_resource(modelHubUploadFileChunkApi, "/mh/upload/chunk")
 api.add_resource(modelHubUploadFileMergeApi, "/mh/upload/merge")

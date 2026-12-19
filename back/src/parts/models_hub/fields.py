@@ -60,6 +60,8 @@ model_fields = {
     "download_message": fields.String,
     "tags": fields.List(fields.String, attribute="tags"),
     "user_name": fields.String,
+    # 卡片使用情况角标(设计文档 §5.4):仅在 /mh/list 组装,其它端点无此属性时输出 null
+    "infer_usage": fields.Raw(default=None),
 }
 
 model_select_fields = {

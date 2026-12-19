@@ -1117,18 +1117,12 @@ class ModelService:
         )
         # 获取child_model的model_path，
         for child in child_model:
+            # AMP 平台删除尽力而为:此前这里 amp_get 失败会 return False 导致
+            # 有子模型的模型整体删除失败且无原因(设计文档 §1.3-3)
             try:
-                # get mpdel size
-                amp_get_result, amp_get_size = self.amp_get_model_size(model.model_name)
-                if not amp_get_result:
-                    return False
-                # delete from amp
                 self.amp_delete(child.model_name)
-                # if not amp_delete_result:
-                # return False
             except Exception as e:
-                logging.info(f"amp delete failed: {str(e)}")
-                # return False
+                logging.info(f"amp delete failed (best effort): {str(e)}")
             child.deleted_flag = 1
             db.session.query(Lazymodel).filter(Lazymodel.id == child.id).update(
                 {"deleted_flag": 1}, synchronize_session=False

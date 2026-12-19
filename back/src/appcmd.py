@@ -948,6 +948,43 @@ def delete_builtin_models(force, model_type):
     click.echo(click.style("Delete built-in models completed!", fg="green"))
 
 
+@click.command("mh-delete-cleanup", help="模型删除兜底:回退残留的 DELETING(5) 状态行、清理 .deleting_* 残留目录")
+@click.option("--dry-run", is_flag=True, help="只检查并打印,不做任何修改")
+def mh_delete_cleanup(dry_run):
+    """模型删除后台任务的兜底恢复(设计文档 docs/model-delete-usage-design.md §12)。
+
+    - model_status=5(DELETING)残留:按磁盘实况回退——目录仍在(线程死于 rename 前)
+      → 回 SUCCESS(3) 并恢复 model_path;目录不在(删除已生效)→ 回 START(1) 清 path。
+    - LAZYLLM_MODEL_PATH 下 .deleting_* 残留目录:rmtree 清理。
+    """
+    import os
+
+    from parts.models_hub import delete_service
+
+    summary = delete_service.recover_stale_deleting(dry_run=dry_run)
+    mode = "DRY-RUN" if dry_run else "APPLY"
+    click.echo(click.style(f"[mh-delete-cleanup] mode={mode}", fg="blue"))
+    for item in summary.get("recovered", []):
+        click.echo(
+            click.style(
+                f"  recovered model id={item['id']} {item['model_name']!r} -> {item['action']}",
+                fg="green",
+            )
+        )
+    for path in summary.get("cleaned_dirs", []):
+        click.echo(click.style(f"  cleaned dir: {path}", fg="yellow"))
+    for err in summary.get("errors", []):
+        click.echo(click.style(f"  error: {err}", fg="red"))
+    click.echo(
+        click.style(
+            f"Done. recovered={len(summary.get('recovered', []))} "
+            f"cleaned={len(summary.get('cleaned_dirs', []))} "
+            f"errors={len(summary.get('errors', []))}",
+            fg="blue",
+        )
+    )
+
+
 @click.command("init-db", help="初始化数据库实例")
 @click.pass_context
 def init_db(ctx):
@@ -1376,6 +1413,7 @@ def register_commands(app):
     app.cli.add_command(delete_ams_models)
     app.cli.add_command(init_scripts)
     app.cli.add_command(delete_builtin_models)
+    app.cli.add_command(mh_delete_cleanup)
     app.cli.add_command(init_all)
     app.cli.add_command(init_db)
     app.cli.add_command(delete_db)
