@@ -32,7 +32,7 @@ from parts.doc import doc_api  # noqa
 from parts.evalution import controller  # noqa
 from parts.files import file_api  # noqa
 from parts.finetune import finetune_api  # noqa
-from parts.inferservice import controller, test_chat  # noqa
+from parts.inferservice import controller, openai_api, test_chat  # noqa
 from parts.knowledge_base import controller  # noqa
 from parts.logs import controller  # noqa
 from parts.mcp import controller  # noqa
