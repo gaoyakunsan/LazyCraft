@@ -909,3 +909,51 @@ ams_model_list = [
 
 for item in ams_model_list:
     item["model_name"] = item["name"]
+
+
+# 模型思考能力元数据: type: none=不思考 / toggle=可开关 / always=思考不可关
+# kwarg: 关闭/开启思考时 chat_template_kwargs 内的键名; parser: 部署期 --reasoning-parser 选型
+#
+# 前端 front/infrastructure/utils/thinking-meta.ts 有一份同规则副本(驱动设置弹窗显隐),
+# 两处必须同步修改; cloud-service 的 --reasoning-parser 选型另有 serve.py _reasoning_parser_for。
+_THINKING_EXPLICIT_META = {
+    "Qwen/Qwen3-14B": {"type": "toggle", "kwarg": "enable_thinking", "parser": "qwen3", "default": True},
+    "Qwen3-32B": {"type": "toggle", "kwarg": "enable_thinking", "parser": "qwen3", "default": True},
+    "Qwen3-32B-AWQ": {"type": "toggle", "kwarg": "enable_thinking", "parser": "qwen3", "default": True},
+    "QwQ-32B": {"type": "always", "kwarg": None, "parser": "qwen3", "default": True},
+    "QwQ-32B-AWQ": {"type": "always", "kwarg": None, "parser": "qwen3", "default": True},
+}
+
+_THINKING_NONE_META = {"type": "none", "kwarg": None, "parser": None, "default": None}
+
+# 名称里带这些片段的不是对话 LLM(向量/重排/多模态生成/语音/代码模型), 没有思考能力。
+# 必须先于模型族规则判断: 否则 "Qwen3-Embedding-8B" 会被 "qwen3" 前缀规则误判成可开关。
+_NON_CHAT_MODEL_TOKENS = (
+    "embedding", "reranker", "embed", "vl", "omni", "coder", "tts", "asr", "audio", "speech",
+)
+
+
+def get_model_thinking_meta(model_name):
+    """按模型名返回思考能力元数据, 内置清单未命中时按模型族规则推导。
+
+    自建/微调模型(库内模型)同样按名称匹配, 匹配不到按不思考处理。
+    名称匹配不区分大小写(平台内置清单首字母大写, 自建模型大小写不定)。
+    """
+    if not model_name:
+        return dict(_THINKING_NONE_META)
+    lowered = model_name.strip().lower()
+    basename = lowered.split("/")[-1]
+    if any(token in basename for token in _NON_CHAT_MODEL_TOKENS):
+        return dict(_THINKING_NONE_META)
+    for name, meta in _THINKING_EXPLICIT_META.items():
+        if lowered == name.lower() or lowered.endswith("/" + name.lower()) or name.lower() in lowered:
+            return dict(meta)
+    if "qwen3" in lowered:
+        return {"type": "toggle", "kwarg": "enable_thinking", "parser": "qwen3", "default": True}
+    if basename.startswith("qwq"):
+        return {"type": "always", "kwarg": None, "parser": "qwen3", "default": True}
+    if basename.startswith("deepseek-r1"):  # 含 R1-Distill-*
+        return {"type": "always", "kwarg": None, "parser": "deepseek_r1", "default": True}
+    if basename.startswith(("deepseek-v3.1", "deepseek-v3.2")):
+        return {"type": "toggle", "kwarg": "thinking", "parser": "deepseek_r1", "default": False}
+    return dict(_THINKING_NONE_META)

@@ -35,6 +35,7 @@ from libs.http_exception import BaseHTTPError
 from libs.login import login_required
 from parts.app.node_run.app_run_service import AppRunService, EventHandler
 from parts.app.node_run.debug_session_manager import DebugSessionManager
+from parts.app.node_run.thinking_adapter import build_local_thinking_kwargs
 from parts.inferservice import service
 from parts.logs import Action, LogService, Module
 from parts.models_hub.model import AITools, LazymodelOnlineModels
@@ -728,6 +729,8 @@ class AICodeAssistant(Resource):
         {"input":[{"name":"model","describe":"模型名称","type":"str","require":true},{"name":"source","describe":"模型厂商","type":"str","require":true}],
         "output":[{"name":"is_enable","describe":"模型是否可用","type":"bool"}]}
         """
+        # 本地推理服务路径下为关闭思考的请求参数, 在线路径保持为空
+        think_kwargs = {}
         try:
             if model.inferservice.lower() == "local":
                 model_name, service_name = model_name.split(":", 1)
@@ -749,8 +752,11 @@ class AICodeAssistant(Resource):
                             "message": f"发生错误,未找到模型{model_name}的推理服务:{service_name}",
                             "session": session,
                         }, 400
+                # 本地推理服务: 三次调用(过滤 / 生成代码 / 抽取参数)都要关思考,
+                # 否则 <think> 会混进代码和参数 JSON
+                think_kwargs = build_local_thinking_kwargs("off", model_name)
                 filter = llm.share(filter_prompt)
-                filte_res = filter(query)
+                filte_res = filter(query, **think_kwargs)
                 if "2" in filte_res:
                     return {
                         "message": "输入与生成代码无关，请重新组织语言",
@@ -759,8 +765,9 @@ class AICodeAssistant(Resource):
                     }, 400
                 else:
                     code_generaotr = lazyllm.tools.CodeGenerator(llm)
-                    ret = code_generaotr(query)
+                    ret = code_generaotr(query, **think_kwargs)
             else:
+                # 在线模型旁路: 不向第三方 API 传思考参数(提供方不一定认, 传了会 400)
                 model = LazymodelOnlineModels.query.filter_by(
                     model_key=model_name
                 ).first()
@@ -795,7 +802,7 @@ class AICodeAssistant(Resource):
             msg = msg.replace("400 Bad Request:", "")
             return {"message": msg, "session": session}, 400
         param_extractor = llm.share(prompt_get_param)
-        param = param_extractor(ret)
+        param = param_extractor(ret, **think_kwargs)
         pattern = r"```json(.*?)\n```"
         matches = re.findall(pattern, param, re.DOTALL)
         if len(matches) > 0:
@@ -897,12 +904,15 @@ class AIPromptAssistant(Resource):
                             "session": session,
                         }, 400
                 filter = llm.share(filter_prompt)
-                filte_res = filter(query)
+                filte_res = filter(
+                    query,
+                    **build_local_thinking_kwargs("off", model_name),
+                )
                 if "和prompt有关" in filte_res:
-                    ret = llm(query)
+                    ret = llm(query, **build_local_thinking_kwargs("off", model_name))
                 else:
                     ret = "输入与生成提示语无关，请重新组织语言。示例：帮我写个提示语，与医学科普相关。"
-                    
+
             else:
                 model = LazymodelOnlineModels.query.filter_by(
                     model_key=model_name
@@ -1008,7 +1018,7 @@ class AIPromptOptimizeApi(Resource):
         return text.strip()
 
     def _build_llm(self, meta_prompt: str):
-        """按租户「提示词智能优化」配置构建流式 LLM, 返回 (llm, error)。"""
+        """按租户「提示词智能优化」配置构建流式 LLM, 返回 (llm, error, think_kwargs)。"""
         tool = AITools.query.filter(
             AITools.tenant_id == current_user.current_tenant_id,
             AITools.name.like("%提示词智能优化%"),
@@ -1017,11 +1027,13 @@ class AIPromptOptimizeApi(Resource):
             return None, (
                 "system_model_not_set",
                 "未设置模型:请先在工作空间 AI 能力配置中为「提示词智能优化」选择模型",
-            )
+            ), {}
         model_name = tool.model_name
+        think_kwargs = {}
         try:
             if tool.inferservice.lower() == "local":
                 model_name, service_name = model_name.split(":", 1)
+                think_kwargs = build_local_thinking_kwargs("off", model_name)
                 if not service_name:
                     llm = lazyllm.TrainableModule(model_name).start()
                 else:
@@ -1032,7 +1044,7 @@ class AIPromptOptimizeApi(Resource):
                         return None, (
                             "model_call_failed",
                             f"发生错误,未找到模型{model_name}的推理服务:{service_name}",
-                        )
+                        ), {}
                     llm = lazyllm.TrainableModule(model_name)
                     setup_deploy_method(
                         llm, service_info["framework"], url=service_info["url"]
@@ -1044,7 +1056,7 @@ class AIPromptOptimizeApi(Resource):
                     model_key=model_name
                 ).first()
                 if online is None:
-                    return None, ("model_call_failed", f"找不到模型:{model_name}")
+                    return None, ("model_call_failed", f"找不到模型:{model_name}"), {}
                 api_result = ModelService.get_model_apikey_by_id(online.model_id)
                 llm = lazyllm.OnlineChatModule(
                     model=model_name,
@@ -1052,9 +1064,9 @@ class AIPromptOptimizeApi(Resource):
                     api_key=api_result.get("api_key"),
                     secret_key=api_result.get("secret_key"),
                 )
-            return llm.share(meta_prompt), None
+            return llm.share(meta_prompt), None, think_kwargs
         except Exception as e:
-            return None, ("model_call_failed", f"模型初始化失败:{e}")
+            return None, ("model_call_failed", f"模型初始化失败:{e}"), {}
 
     @staticmethod
     def _extract_visible(text: str) -> str:
@@ -1101,7 +1113,7 @@ class AIPromptOptimizeApi(Resource):
             return
 
         # ---- 模型解析(任何失败以 SSE 错误事件返回, 保证前端拿到错误码) ----
-        llm, err = self._build_llm(get_meta_prompt(prompt_type))
+        llm, err, think_kwargs = self._build_llm(get_meta_prompt(prompt_type))
         if err:
             yield self._sse_error(*err)
             return
@@ -1115,7 +1127,7 @@ class AIPromptOptimizeApi(Resource):
         def run_llm():
             try:
                 # stream_output=True: 让模型真正流式请求并把分片写入 FileSystemQueue
-                llm(user_message, stream_output=True)
+                llm(user_message, stream_output=True, **think_kwargs)
             except Exception as e:  # noqa: BLE001
                 thread_error.append(e)
 

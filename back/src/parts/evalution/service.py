@@ -30,6 +30,7 @@ from libs.http_exception import CommonError
 from models.model_account import Account
 from parts.cost_audit.service import CostService
 from parts.data.model import DataSet, DataSetFile, DataSetVersion
+from parts.app.node_run.thinking_adapter import build_local_thinking_kwargs
 from parts.inferservice.service import InferService
 from parts.logs import Action, LogService, Module
 from utils.util_database import db
@@ -664,7 +665,20 @@ class Service:
                 ret.append({"id": dataset.id, "name": dataset.name})
         return ret
 
-    def _llm_forward_with_timeout(self, llm, prompt, timeout_seconds=60, max_retries=1):
+    @staticmethod
+    def _evaluator_thinking_kwargs(task):
+        """AI 评估器关闭思考的请求参数。
+
+        只对平台推理服务生效: 在线模型不向第三方 API 传思考参数。被评测的模型本身不做处理,
+        思考与否正是被评测的行为。
+        """
+        model = task.model
+        if not model or model.model_type == "online":
+            return {}
+        return build_local_thinking_kwargs("off", model.model_name)
+
+    def _llm_forward_with_timeout(self, llm, prompt, timeout_seconds=60, max_retries=1,
+                                  call_kwargs=None):
         """带超时的LLM前向传播。
 
         Args:
@@ -672,6 +686,7 @@ class Service:
             prompt (str): 提示词。
             timeout_seconds (int, optional): 超时时间（秒），默认为60。
             max_retries (int, optional): 最大重试次数，默认为1。
+            call_kwargs (dict, optional): 透传给模型调用的额外请求参数(如关闭思考)。
 
         Returns:
             str: LLM响应结果。
@@ -688,7 +703,7 @@ class Service:
                 str: LLM响应结果。
             """
             try:
-                result = llm.forward(prompt)
+                result = llm.forward(prompt, **(call_kwargs or {}))
                 return (True, result, None)
             except Exception as e:
                 return (False, None, str(e))
@@ -1034,7 +1049,9 @@ class Service:
                         # 使用带超时的推理调用
                         success, result_list, error_msg = (
                             self._llm_forward_with_timeout(
-                                llm, prompt, timeout_seconds=self.ai_evaluation_timeout
+                                llm, prompt, timeout_seconds=self.ai_evaluation_timeout,
+                                # AI 评估器要输出结构化评分, 关闭思考避免 <think> 混进评分结果
+                                call_kwargs=self._evaluator_thinking_kwargs(task),
                             )
                         )
 

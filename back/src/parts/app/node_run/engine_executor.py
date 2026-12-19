@@ -16,6 +16,8 @@
 import copy
 import json
 import logging
+import threading
+import time
 import uuid
 from collections.abc import Generator
 from typing import Any, Optional, Union
@@ -31,6 +33,15 @@ from parts.db_manage.service import DBManageService
 from parts.tools.model import ToolAuth
 
 from .lazy_converter import LazyConverter
+from .node_infer import INFER_SERVICE_KEY, resolve_infer_service_url
+
+
+# 进程级: engine_id -> {"graph_data": 启动引擎用的图, "service_urls": 构建时各推理服务节点的地址}
+#
+# EngineExecutor 是每次请求新建的短生命周期对象, 而引擎(LightEngine)是进程级单例。
+# 「这台引擎构建时各推理服务解析到的地址」必须跨请求保存, 后续运行才能发现服务重启导致的端口漂移。
+_ENGINE_SERVICE_SNAPSHOTS = {}
+_ENGINE_SERVICE_LOCK = threading.Lock()
 
 
 class EngineExecutor:
@@ -326,6 +337,7 @@ class EngineExecutor:
                 f"nodes={len(nodes)}, edges={len(edges)}, resources={len(resources)}"
             )
 
+            self._evict_cached_infer_nodes(nodes)
             self._engine.start(
                 nodes=nodes,
                 edges=edges,
@@ -333,12 +345,103 @@ class EngineExecutor:
                 gid=self._engine_id,
                 _history_ids=history_ids,
             )
+            _ENGINE_SERVICE_SNAPSHOTS[self._engine_id] = {
+                "graph_data": graph_data,
+                "service_urls": self._collect_service_urls(nodes),
+            }
 
             self._logger.info(f"LightEngine started successfully: {self._engine_id}")
             return self._engine_id
         except Exception as e:
+            _ENGINE_SERVICE_SNAPSHOTS.pop(self._engine_id, None)
             self._logger.error(f"LightEngine startup failed: {e}",stack_info=True)
             raise ValueError(f"运行失败，请检查画布配置是否正确")
+
+    def _evict_cached_infer_nodes(self, nodes):
+        """把进程级缓存里的同名推理服务节点清掉, 让本次启动按当前地址重建。
+
+        LightEngine 按节点 id 缓存已构建的节点, 同一应用的已发布引擎和草稿引擎节点 id 相同。
+        不清的话会直接复用别的引擎留下的模块, 带着那台引擎构建那一刻的(可能已失效的)服务地址:
+        服务重启后第一次「启用调试」就会连到旧端口。
+        """
+        cached = getattr(self._engine, "_nodes", None)
+        if cached is None:
+            return
+        for node in nodes:
+            if isinstance(node, dict) and node.get(INFER_SERVICE_KEY):
+                cached.pop(node.get("id"), None)
+
+    @staticmethod
+    def _collect_service_urls(nodes):
+        """图里每个推理服务节点此刻解析到的服务地址(解析不到的不计入)。"""
+        urls = {}
+        for node in nodes:
+            identity = node.get(INFER_SERVICE_KEY) if isinstance(node, dict) else None
+            if not identity:
+                continue
+            try:
+                url = resolve_infer_service_url(identity)
+            except Exception as e:  # 解析失败按未知处理, 不触发重建
+                logging.getLogger(f"EngineExecutor").warning(
+                    f"resolve infer service url failed: {e}"
+                )
+                url = None
+            if url:
+                urls[node.get("id")] = url
+        return urls
+
+    def _moved_service_urls(self, record):
+        """构建之后地址变了的推理服务节点 {node_id: 新地址}; 没变化或解析不到时为空。"""
+        current = self._collect_service_urls(record["graph_data"].get("nodes", []))
+        built = record["service_urls"]
+        return {
+            node_id: url
+            for node_id, url in current.items()
+            if built.get(node_id) not in (None, url)
+        }
+
+    def _rebuild_if_service_moved(self):
+        """推理服务重启后 vLLM 端口会变, 引擎里的模块用的却是构建那一刻的地址。
+
+        每次运行前重新解析一遍, 地址变了就重建引擎: 已发布应用、调试中的画布在服务重启后
+        无需重新发布 / 重新启用调试即可恢复。解析不到(AMS 不可达等)时不做任何事。
+        """
+        record = _ENGINE_SERVICE_SNAPSHOTS.get(self._engine_id)
+        if not record or not record["service_urls"]:
+            return
+        if not self.is_engine_running():
+            _ENGINE_SERVICE_SNAPSHOTS.pop(self._engine_id, None)
+            return
+        if not self._moved_service_urls(record):
+            return
+        # 绝大多数运行走不到这里(地址没变直接返回), 不拿锁; 拿到锁后要重新比对,
+        # 并发的另一个请求可能已经重建过
+        with _ENGINE_SERVICE_LOCK:
+            record = _ENGINE_SERVICE_SNAPSHOTS.get(self._engine_id)
+            if not record:
+                return
+            moved = self._moved_service_urls(record)
+            if not moved:
+                return
+            self._logger.info(
+                f"Inference service endpoint changed for nodes {sorted(moved)}; "
+                f"rebuilding engine {self._engine_id}"
+            )
+            self.start_engine(self._with_refreshed_service_urls(record["graph_data"], moved))
+
+    @staticmethod
+    def _with_refreshed_service_urls(graph_data, moved):
+        """把图里推理服务节点的地址换成新解析到的。
+
+        引擎拿到的是转换好的图, 节点 args.url 是转换那一刻写死的; 原样重建还是旧地址。
+        只改地址这一项, 其余沿用原节点(画布若被编辑过, 会走正常的重新启用调试)。
+        """
+        nodes = []
+        for node in graph_data.get("nodes", []):
+            if isinstance(node, dict) and node.get("id") in moved:
+                node = {**node, "args": {**(node.get("args") or {}), "url": moved[node["id"]]}}
+            nodes.append(node)
+        return {**graph_data, "nodes": nodes}
 
     def stop_engine(self) -> None:
         """Stop LightEngine"""
@@ -346,6 +449,7 @@ class EngineExecutor:
             if self.is_engine_running():
                 self._logger.info(f"Stopping LightEngine: {self._engine_id}")
                 self._engine.release_node(self._engine_id)
+            _ENGINE_SERVICE_SNAPSHOTS.pop(self._engine_id, None)
         except Exception as e:
             self._logger.exception(f"Error occurred while stopping LightEngine: {e}")
 
@@ -395,7 +499,9 @@ class EngineExecutor:
         """
         self._logger.info(f"Starting sync execution: inputs={inputs}")
         try:
+            self._rebuild_if_service_moved()
             lazyllm.globals._init_sid(session_id or str(uuid.uuid4()))
+            self._clear_think_queue()
 
             # Parse file parameters
             lazyllm_files = self._parse_input_files(inputs, input_files or [])
@@ -419,6 +525,16 @@ class EngineExecutor:
             self._logger.error(f"Sync execution failed: {e}")
             raise
 
+    @staticmethod
+    def _clear_think_queue():
+        """清空当前会话的 think 队列。
+
+        LightEngine.run 只清默认队列; 思考内容(cls='think')走的是独立的 think 队列,
+        上一轮被中断的流式、或非流式跑流式节点留下的思考片段会一直残留, 同一会话 ID
+        的下一轮流式输出会把它们当成新内容下发。
+        """
+        lazyllm.FileSystemQueue.get_instance("think").clear()
+
     def execute_stream_task(
         self,
         inputs: list,
@@ -440,7 +556,9 @@ class EngineExecutor:
         self._logger.info(f"Starting stream execution: inputs={inputs}")
 
         try:
+            self._rebuild_if_service_moved()
             lazyllm.globals._init_sid(session_id or str(uuid.uuid4()))
+            self._clear_think_queue()
 
             lazyllm_files = self._parse_input_files(inputs, input_files or [])
 
@@ -455,15 +573,39 @@ class EngineExecutor:
                 )
 
                 # Process streaming output
+                # 思考内容走独立的 think 队列(cls='think'), 原实现只读默认队列导致
+                # reasoning_content 被静默丢弃。这里双队列消费, 思考段以内联
+                # <think>...</think> 标记混入文本流, 前端做状态机解析与折叠展示。
                 stream_result = ""
+                think_queue = lazyllm.FileSystemQueue.get_instance("think")
+                in_think = False
                 while True:
-                    tid = lazyllm.FileSystemQueue().sid
-                    if value := lazyllm.FileSystemQueue()._dequeue(tid):
-                        part_result = "".join(value)
+                    think_value = think_queue._dequeue(think_queue.sid)
+                    default_value = lazyllm.FileSystemQueue()._dequeue(
+                        lazyllm.FileSystemQueue().sid
+                    )
+                    if think_value:
+                        part_result = "".join(think_value)
                         stream_result += part_result
+                        if not in_think:
+                            in_think = True
+                            yield "<think>"
                         yield part_result
-                    elif future.done():
-                        break
+                    if default_value:
+                        part_result = "".join(default_value)
+                        stream_result += part_result
+                        if in_think:
+                            in_think = False
+                            yield "</think>"
+                        yield part_result
+                    if not default_value and not think_value:
+                        if future.done():
+                            break
+                        # 两队列为空时让出 CPU: 这一轮本来就查不到数据, 空转只会白耗
+                        # 每轮两次队列读
+                        time.sleep(0.01)
+                if in_think:
+                    yield "</think>"
 
                 # Get final result
                 final_result = future.result()
