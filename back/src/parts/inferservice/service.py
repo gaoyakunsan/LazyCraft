@@ -304,7 +304,10 @@ class InferService:
                         ams_service_status[str(service.gid)] = "Cancelled"
                         ams_service_endpoint[str(service.gid)] = ""
                         continue
-                    # TBD: convert status
+                    # 曾上线过(endpoint 有历史值)的终止态统一映射为 Cancelled(前端=离线):
+                    # 引擎崩溃/被杀后 lazyllm 可能记 Done 或 Failed,且 endpoint 保留历史值,
+                    # 若放行会形成假活(Ready)或误报异常;unknown 表示从未成功启动 → Failed。
+                    was_online = ams_get_service_status_endpoint not in ("", "unknown")
                     if ams_get_service_status_return == "Available":
                         ams_service_status[str(service.gid)] = "Ready"
                     elif ams_get_service_status_return == "Unavailable":
@@ -317,17 +320,15 @@ class InferService:
                             ams_service_status[str(service.gid)] = "Failed"
                     elif ams_get_service_status_return == "Unknown":
                         ams_service_status[str(service.gid)] = "Cancelled"
-                    elif ams_get_service_status_return == "Done":
-                        # Done 状态可能表示服务启动完成，但也可能表示启动失败
-                        # 如果 endpoint 是 "unknown"，说明服务启动失败
-                        if ams_get_service_status_endpoint == "unknown":
-                            ams_service_status[str(service.gid)] = "Failed"
-                        else:
-                            # Done 表示引擎进程已退出(曾经 Ready 后崩溃/被杀也算):
-                            # AMS 在 Done 时保留最后一次 endpoint,若据此映射 Ready 会
-                            # 形成假活(12-17 事故形态)。映射为 Cancelled,前端显示离线,
-                            # 用户可直接点启动重启(见 docs/infer-service-offline-status-design.md)
+                    elif ams_get_service_status_return in ("Done", "Failed"):
+                        # 终止态统一处理(见 docs/infer-service-offline-status-design.md):
+                        # 引擎崩溃/被杀后 lazyllm 可能记 Done(正常退出)或 Failed(异常退出),
+                        # 且 AMS 保留最后一次 endpoint——曾经上线过(有 endpoint)→ 离线;
+                        # 从未成功启动(unknown)→ Failed(异常)
+                        if was_online:
                             ams_service_status[str(service.gid)] = "Cancelled"
+                        else:
+                            ams_service_status[str(service.gid)] = "Failed"
                     else:
                         ams_service_status[str(service.gid)] = (
                             ams_get_service_status_return
