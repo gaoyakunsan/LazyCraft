@@ -328,8 +328,9 @@ services:
       - "${PORT:-30382}:80"  # HTTP端口（宿主机30382映射到容器80）
       - "${HTTPS_PORT:-30383}:443"  # HTTPS端口（宿主机30383映射到容器443）
   cloud-service:
-    image: lazycraft/cloud-service:0b1a31c-npu
+    image: lazycraft/cloud-service:0b1a31c-full
     # lazyllm/lazyllm:0.6.2
+    # 回滚: 把 image 换回 lazycraft/cloud-service:0b1a31c-npu-openai 后 docker compose up -d cloud-service
     restart: always
     shm_size: 2gb
     ports:
@@ -342,6 +343,7 @@ services:
       LAZYLLM_TEMP_DIR: /mnt/lustre/share_data/temp
       LAZYLLM_INFER_LOG_ROOT: /mnt/lustre/share_data/logs/infer
       LAZYLLM_TRAIN_TARGET_ROOT: /mnt/lustre/share_data/finetune_models
+      LAZYLLM_INFER_OPENAI_API: "1"
       VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
     entrypoint: >
       /bin/bash -lc "
