@@ -49,3 +49,8 @@ export const deleteDownloadPreview: Fetcher<BaseResponse, { url: string; body: a
 export const deleteDownload: Fetcher<BaseResponse, { url: string; body: any }> = ({ url, body }) => {
   return post<BaseResponse>(url, { body })
 }
+
+// 取消下载中的模型
+export const cancelDownload: Fetcher<BaseResponse, { url: string }> = ({ url }) => {
+  return post<BaseResponse>(url, { body: {} })
+}

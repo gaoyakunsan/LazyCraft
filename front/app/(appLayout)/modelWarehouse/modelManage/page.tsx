@@ -21,6 +21,9 @@ import useRadioAuth from '@/shared/hooks/use-radio-auth'
 import useValidateSpace from '@/shared/hooks/use-validate-space'
 import { pageCache } from '@/shared/utils'
 
+// 内置清单行的属主(平台管理员),本地下载副本删除入口对所有用户开放(二期第 1 项)
+const BUILTIN_OWNER_ID = '00000000-0000-0000-0000-000000000000'
+
 const TagContainer = ({ tags }) => {
   const wrapperRef = useRef(null)
   const [visibleTags, setVisibleTags] = useState([])
@@ -217,6 +220,12 @@ const ModelWarehouse = () => {
     else
       return authRadio.isAdministrator || authRadio.addDeletePermit
   }
+  // 内置清单的已下载/下载失败模型:登录用户均可发起「删除本地副本」(二期第 1 项)
+  const canDeleteDownload = (item: any) => {
+    return item?.model_type === 'local'
+      && (item?.model_status == 3 || item?.model_status == 4)
+      && item?.user_id === BUILTIN_OWNER_ID
+  }
   const sChange = (value) => {
     setSValue(value)
   }
@@ -373,9 +382,9 @@ const ModelWarehouse = () => {
                               item.model_list && <TagContainer tags={item.model_list.map(item => item.model_key)} />
                             }
                           </div>
-                          {canDelete(item?.user_id) && item.model_status != 5
+                          {(canDeleteDownload(item) || canDelete(item?.user_id)) && item.model_status != 5
                             && <div onClick={e => e.stopPropagation()}>
-                              {(item.model_type === 'local' && (item.model_status == 3 || item.model_status == 4))
+                              {canDeleteDownload(item)
                                 ? (
                                   <Tooltip title="删除本地下载" placement="bottom">
                                     <div className={`${styles.iconWrap} ${styles.actionsIcon}`} onClick={e => handleDeleteDownloadClick(item, e)}>
