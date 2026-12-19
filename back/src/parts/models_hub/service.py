@@ -41,7 +41,12 @@ from parts.tag.tag_service import TagService
 from utils.util_database import db
 
 from . import fields
-from .download_control import DownloadCancelled, clear_cancel, is_cancelled
+from .download_control import (
+    DownloadCancelled,
+    clear_cancel,
+    is_cancelled,
+    run_download_child,
+)
 from .model import (Lazymodel, LazyModelConfigInfo, LazymodelOnlineModels,                    ModelStatus)
 from .model_list import model_card_kinds, model_kinds
 from .websocket_handle import send_ms

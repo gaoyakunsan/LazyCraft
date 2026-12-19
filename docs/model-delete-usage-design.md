@@ -1,6 +1,6 @@
 # 模型管理:已下载模型删除 + 使用情况展示 设计文档(v1.2)
 
-> 状态:**一期 + 二期第 1/2 项开发完成(2026-12-19),待真机验收**。评估过程与现网实证见 `docs/model-delete-download-plan.md`(v0.2),本文档为其完整设计稿。
+> 状态:**一期 + 二期第 1/2 项已上线并真机验收通过(2026-12-19 晚,镜像 `*20261219-model-delete`;API 全链路 + UI 弹窗/角标均验证)**。评估过程与现网实证见 `docs/model-delete-download-plan.md`(v0.2),本文档为其完整设计稿。
 > 范围:① 删除已下载/下载失败的本地模型(释放磁盘);② 模型卡片展示"被哪些空间/推理服务使用";③ 删除时联动提示;④(v1.2)普通用户删本地副本;⑤(v1.2)下载中取消下载。
 > **实现状态(§13 交付物 → 实际落点)**:后端 `parts/models_hub/delete_service.py`(校验链/聚合/rename-then-rmtree/CLI 恢复)、`controller.py` 三个新接口(`/mh/delete_download[/preview]`、`/mh/cancel_download/<id>`)、`ModelStatus.DELETING=5`、`fields.py infer_usage`、`refer_service.py` 三值守卫、`service.py` 子模型 bug 修 + 下载子进程编排(spawn + Pipe + redis 取消标记)、`download_control.py`(取消标记/子进程 runner)、`appcmd.py mh-delete-cleanup`;前端 `infrastructure/utils/model-usage.ts`、`modelWarehouse.ts` 三个 fetcher、`modelManage/page.tsx`(角标/Popover/删除中/Modal/入口放开)、`processCom.tsx`(取消下载按钮);测试 `tests/module_tests/models_hub/test_model_delete.py`(13 项)、`test_download_cancel.py`(7 项)、`front/__tests__/infrastructure/model-usage.test.ts`(11 项)。
 > **v1.1 新增:删除后必须支持重新下载,重新下载后必须支持推理部署(§5.6 全链路验证;§5.3 删除改为"先改名后删"防残缺目录被复用)。**
