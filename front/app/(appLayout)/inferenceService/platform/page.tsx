@@ -101,7 +101,8 @@ const InferenceService = () => {
 
   // 检查是否有启动中的服务
   const hasStartingServices = () => {
-    const startingStatuses = ['Done', 'InQueue', 'Running', 'Pending']
+    // Done(引擎已退出)由后端映射为 Cancelled(离线),不再属于启动中
+    const startingStatuses = ['InQueue', 'Running', 'Pending']
     return list.some((item: any) =>
       item.services?.some((service: any) => startingStatuses.includes(service.status)),
     )

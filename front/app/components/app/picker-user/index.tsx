@@ -1,8 +1,8 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { CloseOutlined } from '@ant-design/icons'
-import { Checkbox, Input, Modal, Select, Typography, message } from 'antd'
+import { CloseOutlined, DownloadOutlined } from '@ant-design/icons'
+import { Button, Checkbox, Input, Modal, Select, Typography, Upload, message } from 'antd'
 import { RoleCategory, roleOptions } from './constants'
-import { getGroupDetail, getUserList, moveUserAssets, removeGroupUser } from '@/infrastructure/api//user'
+import { downloadUserImportTemplate, getGroupDetail, getUserList, importUsers, moveUserAssets, removeGroupUser } from '@/infrastructure/api//user'
 import PermitCheck, { usePermitCheck } from '@/app/components/app/permit-check'
 
 const { Paragraph } = Typography
@@ -15,6 +15,17 @@ const PickerUser = memo((props: any) => {
   const [userList, setUserList] = useState<any[] | undefined>()
   const [valueList, setValueList] = useState<any[] | undefined>()
   const [keyword, setKeyword] = useState<string | undefined>()
+  // 批量导入用户(Excel)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [importResult, setImportResult] = useState<any>(null)
+
+  const fetchUserList = () => {
+    return getUserList({ url: '/workspaces/select/members', options: { params: { page: 1, limit: 99999, tenant_id: groupId } } }).then((res) => {
+      const resData = res || {}
+      setUserList(resData.data || [])
+    })
+  }
 
   useEffect(() => {
     if (isCooperation) {
@@ -26,10 +37,7 @@ const PickerUser = memo((props: any) => {
       })
     }
     else {
-      getUserList({ url: '/workspaces/select/members', options: { params: { page: 1, limit: 99999, tenant_id: groupId } } }).then((res) => {
-        const resData = res || {}
-        setUserList(resData.data || [])
-      })
+      fetchUserList()
     }
   }, [])
 
@@ -169,6 +177,53 @@ const PickerUser = memo((props: any) => {
     setKeyword(v)
   }
 
+  // 批量导入用户(Excel):模板下载 + 上传导入,成功后刷新成员与可选列表
+  const handleDownloadTemplate = async () => {
+    try {
+      const blob = await downloadUserImportTemplate()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = '用户批量导入模板.xlsx'
+      a.click()
+      URL.revokeObjectURL(url)
+    }
+    catch {
+      message.warning('模板下载失败,请重试')
+    }
+  }
+  const beforeImportUpload = (file: any) => {
+    const okExt = file.name.toLowerCase().endsWith('.xlsx')
+    if (!okExt) {
+      message.warning('仅支持 .xlsx 文件')
+      return false
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      message.warning('文件超过 5MB 上限')
+      return false
+    }
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('tenant_id', groupId)
+    setImporting(true)
+    importUsers({ url: '/workspaces/user_import', body: formData }).then((res) => {
+      setImportResult(res)
+      message.success(`导入完成:新建 ${res.created || 0},加入 ${res.joined || 0},跳过 ${res.skipped || 0},失败 ${res.failed || 0}`)
+      // 刷新候选列表与成员真实状态(导入的成员已落库)
+      fetchUserList()
+      getGroupDetail({ url: '/workspaces/detail', options: { params: { tenant_id: groupId } } }).then((detail) => {
+        const accounts = detail?.accounts || []
+        if (!isCooperation)
+          onChange && onChange(accounts.map((a: any) => ({ account_id: a.id, role: a.role, name: a.name })))
+      })
+    })
+      .catch(() => {
+        // 失败原因已由请求层统一 Toast
+      })
+      .finally(() => setImporting(false))
+    return false // 阻止 antd 自动上传
+  }
+
   const isManager = (userId) => {
     const { role, name } = defaultValue?.find(item => item.id === userId) || {}
     const isOwner = role === RoleCategory.owner
@@ -185,7 +240,18 @@ const PickerUser = memo((props: any) => {
     <div>
       <div style={{ border: '1px solid #EBEFEE', display: 'flex', justifyContent: 'space-between', padding: '16px 0 16px 16px' }}>
         <div style={{ flex: 1 }}>
-          <div><Input.Search onSearch={userSearchEvent} disabled={disabled} allowClear /></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingRight: 16 }}>
+            <Input.Search onSearch={userSearchEvent} disabled={disabled} allowClear />
+            {!isCooperation && hasPermit('AUTH_2002') && !disabled
+              && <Button
+                size="small"
+                icon={<DownloadOutlined />}
+                style={{ marginLeft: 8 }}
+                onClick={() => { setImportResult(null); setImportOpen(true) }}
+              >
+                批量导入
+              </Button>}
+          </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0' }}>
           </div>
           <div style={{ height: '200px', overflowY: 'scroll' }}>
@@ -253,6 +319,56 @@ const PickerUser = memo((props: any) => {
           </div>
         </div>
       </div>
+      <Modal
+        open={importOpen}
+        title={`批量导入用户${groupName ? `:${groupName}` : ''}`}
+        onCancel={() => { if (!importing) { setImportOpen(false); setImportResult(null) } }}
+        footer={null}
+        width={560}
+        destroyOnClose
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+          <Button icon={<DownloadOutlined />} onClick={handleDownloadTemplate}>下载导入模板</Button>
+          <Upload
+            accept=".xlsx"
+            showUploadList={false}
+            beforeUpload={beforeImportUpload}
+            disabled={importing}
+          >
+            <Button type="primary" loading={importing}>{importing ? '导入中…' : '上传并导入'}</Button>
+          </Upload>
+          <span style={{ color: '#999', fontSize: 12 }}>仅支持 .xlsx,单文件 ≤1000 行</span>
+        </div>
+        {importResult
+          ? (
+            <div>
+              <div style={{ marginBottom: 8 }}>
+                共 {importResult.total} 行:新建 <b>{importResult.created || 0}</b>,加入 <b>{importResult.joined || 0}</b>,跳过 <b>{importResult.skipped || 0}</b>,失败 <b style={{ color: '#e05a5a' }}>{importResult.failed || 0}</b>
+              </div>
+              {(importResult.errors?.length || 0) > 0
+                && (
+                  <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid #EBEFEE', padding: '8px 12px' }}>
+                    {importResult.errors.map((e: any, i: number) => (
+                      <div key={i} style={{ lineHeight: '22px' }}>
+                        第 {e.row} 行 {e.username ? `「${e.username}」` : ''}:{e.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              <div style={{ textAlign: 'right', marginTop: 12 }}>
+                <Button
+                  type="primary"
+                  onClick={() => { setImportOpen(false); setImportResult(null) }}
+                >完成</Button>
+              </div>
+            </div>
+          )
+          : (
+            <div style={{ color: '#999', fontSize: 12 }}>
+              下载模板并按列填写用户信息后上传;密码为敏感信息,导入完成后请删除该 Excel 文件。
+            </div>
+          )}
+      </Modal>
     </div>
   )
 })

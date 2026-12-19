@@ -109,3 +109,13 @@ export const getCoopStatus: Fetcher<Promise<BaseResponse>, { url: string; option
 
 export const getCoopJoins: Fetcher<Promise<BaseResponse>, { url: string; options: { params: any } }> = ({ url, options }) =>
   get<BaseResponse>(url, options)
+
+// 下载用户批量导入模板(返回 xlsx Blob)
+export const downloadUserImportTemplate = async (): Promise<Blob> => {
+  return get<Blob>('/workspaces/user_import_template', { headers: { 'Content-Type': 'download' } })
+}
+
+// 团队用户批量导入(multipart: file + tenant_id)
+export const importUsers: Fetcher<any, { url: string; body: FormData }> = ({ url, body }) => {
+  return post<any>(url, { body }, { bodyStringify: false, deleteContentType: true })
+}
