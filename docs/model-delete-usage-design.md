@@ -1,8 +1,8 @@
-# 模型管理:已下载模型删除 + 使用情况展示 设计文档(v1.1)
+# 模型管理:已下载模型删除 + 使用情况展示 设计文档(v1.2)
 
-> 状态:**一期开发完成(2026-12-19),待真机验收**。评估过程与现网实证见 `docs/model-delete-download-plan.md`(v0.2),本文档为其完整设计稿。
-> 范围:① 删除已下载/下载失败的本地模型(释放磁盘);② 模型卡片展示"被哪些空间/推理服务使用";③ 删除时联动提示。
-> **实现状态(§13 交付物 → 实际落点)**:后端 `parts/models_hub/delete_service.py`(校验链/聚合/rename-then-rmtree/CLI 恢复)、`controller.py` 两个新接口(`/mh/delete_download[/preview]`)、`ModelStatus.DELETING=5`、`fields.py infer_usage`、`refer_service.py` 三值守卫、`service.py` 子模型 bug 修、`appcmd.py mh-delete-cleanup`;前端 `infrastructure/utils/model-usage.ts`、`modelWarehouse.ts` 两个 fetcher、`modelManage/page.tsx`(角标/Popover/删除中/Modal);测试 `tests/module_tests/models_hub/test_model_delete.py`(13 项)、`front/__tests__/infrastructure/model-usage.test.ts`。
+> 状态:**一期 + 二期第 1/2 项开发完成(2026-12-19),待真机验收**。评估过程与现网实证见 `docs/model-delete-download-plan.md`(v0.2),本文档为其完整设计稿。
+> 范围:① 删除已下载/下载失败的本地模型(释放磁盘);② 模型卡片展示"被哪些空间/推理服务使用";③ 删除时联动提示;④(v1.2)普通用户删本地副本;⑤(v1.2)下载中取消下载。
+> **实现状态(§13 交付物 → 实际落点)**:后端 `parts/models_hub/delete_service.py`(校验链/聚合/rename-then-rmtree/CLI 恢复)、`controller.py` 三个新接口(`/mh/delete_download[/preview]`、`/mh/cancel_download/<id>`)、`ModelStatus.DELETING=5`、`fields.py infer_usage`、`refer_service.py` 三值守卫、`service.py` 子模型 bug 修 + 下载子进程编排(spawn + Pipe + redis 取消标记)、`download_control.py`(取消标记/子进程 runner)、`appcmd.py mh-delete-cleanup`;前端 `infrastructure/utils/model-usage.ts`、`modelWarehouse.ts` 三个 fetcher、`modelManage/page.tsx`(角标/Popover/删除中/Modal/入口放开)、`processCom.tsx`(取消下载按钮);测试 `tests/module_tests/models_hub/test_model_delete.py`(13 项)、`test_download_cancel.py`(7 项)、`front/__tests__/infrastructure/model-usage.test.ts`(11 项)。
 > **v1.1 新增:删除后必须支持重新下载,重新下载后必须支持推理部署(§5.6 全链路验证;§5.3 删除改为"先改名后删"防残缺目录被复用)。**
 > 基线决策(推荐项已作为默认设计,§14 列出待拍板项):有引用**拒绝并列名**、简单确认、删除下载=**回到未下载态**(已被"支持重新下载"需求确认为硬性要求)、`lazyllm_model_cache` **一期不动**。
 
@@ -267,6 +267,26 @@ workflow/KB/子模型三个字段——列表页只算服务维度,全量校验�
 > 这也反向确认了 §14 决策点 1 不能选"真正软删行"(软删后清单行消失,
 > 重下需要重建清单与 id,服务与应用的历史绑定全部失效)。
 
+### 5.7 (v1.2) 普通用户删本地副本 + 下载中取消下载
+
+**① 普通用户删本地副本**:删除两接口去掉管理员校验(登录即可),前端删除入口
+对内置已下载/失败模型放开到所有用户(`canDeleteDownload`)。依据:下载产物是
+全局共享副本,「能下载即能删」与现有下载权限模型对称;被引用时校验链拒绝,
+不会伤及他人使用中的资源。
+
+**② 下载中取消下载**:lazyllm 下载器的进度 callback 跑在独立轮询线程且异常被吞,
+无法据其中断——因此把下载本体放进 **spawn 子进程**(`download_control.run_download_child`),
+进度经 multiprocessing Pipe 回传主进程再推 websocket;「取消」= 主进程轮询到
+redis 取消标记后 `terminate()` 子进程(SIGTERM),模型回到「未下载」态
+(`download_message='下载已取消'`),缓存分片下次下载可续用。
+
+- 新接口:`POST /mh/cancel_download/<model_id>`(登录即可,status=2 才可取消);
+- 取消标记:redis `model_download_cancel:{id}`,TTL 24h,下载收尾清理;
+  redis 不可用时降级(读失败按未取消、写失败返回错误提示);
+- 子进程异常退出/管道断裂均有兜底(按"下载进程异常退出"走失败分支);
+- `ProcessCom` 组件加「✕ 取消下载」按钮,取消后经 websocket is_end 或列表刷新同步卡片。
+
+
 ## 6. 数据变更
 
 - **无表结构迁移**。新增枚举值 `ModelStatus.DELETING = 5`;
@@ -332,11 +352,13 @@ workflow/KB/子模型三个字段——列表页只算服务维度,全量校验�
 
 ## 9. 权限与安全
 
-- 两个新接口均 `@login_required` + 管理员校验(§5.2-1);
+- 三个新接口均 `@login_required`;删除两接口**登录用户即可**(v1.2,二期第 1 项:
+  内置清单的下载产物是全局共享副本,能下载即能删,引用安全由校验链保证——
+  被推理服务/工作流/知识库引用时一律拒绝,不会影响他人使用中资源);
 - 磁盘删除限定 `LAZYLLM_MODEL_PATH` 子树内(realpath 校验,防符号链接/`..` 穿越);
 - 删除不可逆,审计日志记录操作人、模型、路径、大小;
-- 跨空间信息可见性:管理员可见全平台引用明细(一期);普通用户一期无删除入口、
-  卡片角标不渲染(仅 admin 视角返回 `infer_usage`,普通用户请求该字段为 null)。
+- 跨空间信息可见性:卡片角标(§7.2)对所有用户展示引用明细——引用的是全局
+  共享副本,删除影响面本就是全平台的,明细随删除入口一并放开(v1.2)。
 
 ## 10. 测试计划
 
@@ -371,7 +393,7 @@ workflow/KB/子模型三个字段——列表页只算服务维度,全量校验�
 | 一期 | §5-§9 全部(管理员 + 内置行 + 卡片角标 + Modal + 两个 bug 修:子模型 return False、workrefer 守卫) | 后端 2 人日、前端 1 人日 |
 | 验收 | 单测 + 真机验收 | 1 人日 |
 | **一期合计** | | **4 人日** |
-| 二期 | 普通用户删本地副本(权限模型扩展)、下载取消、`lazyllm_model_cache` 联动清理、graph 深扫描、卡片运行态展示(查 AMS)、「已停止服务行不拦截」 | 另评估 |
+| 二期 | ~~普通用户删本地副本~~、~~下载取消~~(**v1.2 已实现**,见 §5.7)、`lazyllm_model_cache` 联动清理、graph 深扫描、卡片运行态展示(查 AMS)、「已停止服务行不拦截」 | 前两项已交付;其余另评估 |
 
 ## 12. 风险与回滚
 
