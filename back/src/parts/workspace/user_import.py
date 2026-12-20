@@ -37,6 +37,7 @@ MAX_IMPORT_ROWS = 1000
 MAX_FILE_SIZE = 5 * 1024 * 1024
 
 HEADERS = ["用户名", "初始密码", "邮箱", "手机号", "角色"]
+HEADERS_NO_ROLE = ["用户名", "初始密码", "邮箱", "手机号"]
 REQUIRED_HEADERS = ["用户名", "初始密码"]
 # 表头列名 → 内部键(顺序无关,按列名定位)
 HEADER_KEY_MAP = {"用户名": "username", "初始密码": "password", "邮箱": "email", "手机号": "phone", "角色": "role"}
@@ -57,20 +58,29 @@ def _cell_str(value):
     return str(value).strip()
 
 
-def generate_template() -> bytes:
-    """生成导入模板 xlsx(说明区 + 表头批注 + 列宽)。"""
+def generate_template(include_role=True) -> bytes:
+    """生成导入模板 xlsx(说明区 + 表头批注 + 列宽)。
+
+    include_role=False: 用户管理页(平台批量开通,不绑团队)用 4 列模板,
+    不含「角色」列。
+    """
+    headers = HEADERS if include_role else HEADERS_NO_ROLE
     wb = Workbook()
     ws = wb.active
     ws.title = "用户导入"
 
-    ws.merge_cells("A1:E1")
-    ws["A1"] = "填写说明:带 * 为必填;角色可填 普通成员(默认)/管理员/只读;仅管理员可申请「管理员」角色。"
+    last_col = chr(ord("A") + len(headers) - 1)
+    ws.merge_cells(f"A1:{last_col}1")
+    if include_role:
+        ws["A1"] = "填写说明:带 * 为必填;角色可填 普通成员(默认)/管理员/只读;仅管理员可申请「管理员」角色。"
+    else:
+        ws["A1"] = "填写说明:带 * 为必填;导入后批量创建平台账号(不加入任何团队)。"
     ws["A1"].font = Font(bold=True)
-    ws.merge_cells("A2:E2")
+    ws.merge_cells(f"A2:{last_col}2")
     ws["A2"] = "安全提示:密码为敏感信息,导入完成后请删除本文件;请通过 HTTPS 页面上传。单文件最多 1000 行。"
     ws["A2"].font = Font(color="CC6600")
 
-    ws.append(HEADERS)
+    ws.append(headers)
     header_fill = PatternFill("solid", fgColor="D9EAD3")
     comments = {
         "用户名": "必填;平台内唯一;重复用户名将被跳过或直接加入团队",
@@ -79,7 +89,7 @@ def generate_template() -> bytes:
         "手机号": "选填;未被其他用户使用",
         "角色": "选填;普通成员(默认)/管理员(仅平台超管可设置)/只读",
     }
-    for col_idx, header in enumerate(HEADERS, start=1):
+    for col_idx, header in enumerate(headers, start=1):
         cell = ws.cell(row=3, column=col_idx)
         cell.font = Font(bold=True)
         cell.fill = header_fill

@@ -673,11 +673,16 @@ class DeleteAccountApi(Resource):
 
 
 class UserImportTemplateApi(Resource):
-    """下载用户批量导入模板(xlsx)。"""
+    """下载用户批量导入模板(xlsx)。
+
+    默认为用户管理页用的 4 列模板(无角色列,批量开通账号不绑团队);
+    带 team=1 时返回 5 列模板(含角色列,供团队导入接口使用)。
+    """
 
     @login_required
     def get(self):
-        content = user_import_service.generate_template()
+        include_role = request.args.get("team") == "1"
+        content = user_import_service.generate_template(include_role=include_role)
         return send_file(
             io.BytesIO(content),
             mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

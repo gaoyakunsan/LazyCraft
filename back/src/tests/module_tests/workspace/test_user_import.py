@@ -68,6 +68,27 @@ def test_generate_template_parse_roundtrip():
         user_import.parse_import_file(content)  # 模板只有说明与表头,无数据行
 
 
+def test_generate_template_default_has_no_role_column():
+    """用户管理页模板(默认):4 列,不含角色列。"""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(user_import.generate_template(include_role=False)))
+    ws = wb.active
+    headers = [ws.cell(row=3, column=c).value for c in range(1, 6)]
+    assert headers[:4] == ["用户名", "初始密码", "邮箱", "手机号"]
+    assert headers[4] is None  # 无第 5 列
+    assert "不加入任何团队" in ws["A1"].value
+
+
+def test_generate_template_team_variant_has_role_column():
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(user_import.generate_template(include_role=True)))
+    ws = wb.active
+    headers = [ws.cell(row=3, column=c).value for c in range(1, 6)]
+    assert headers == ["用户名", "初始密码", "邮箱", "手机号", "角色"]
+
+
 def test_parse_requires_headers():
     from openpyxl import Workbook
 
