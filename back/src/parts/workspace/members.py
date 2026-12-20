@@ -731,8 +731,7 @@ class UserImportApi(Resource):
             LogService().add(
                 Module.USER_MANAGEMENT,
                 Action.REGISTER_USER,
-                count=result["created"],
-                names="批量导入",
+                name=f"批量导入{result['created']}个用户",
             )
         logging.info(
             "用户批量导入完成: tenant=%s operator=%s total=%s created=%s joined=%s skipped=%s failed=%s",
