@@ -111,8 +111,10 @@ export const getCoopJoins: Fetcher<Promise<BaseResponse>, { url: string; options
   get<BaseResponse>(url, options)
 
 // 下载用户批量导入模板(返回 xlsx Blob)
+// 注意: base 层按「请求头 Content-Type === application/octet-stream」决定返回 Blob,
+// 传别的值会走 JSON 解析,解析 xlsx 二进制必然失败
 export const downloadUserImportTemplate = async (): Promise<Blob> => {
-  return get<Blob>('/workspaces/user_import_template', { headers: { 'Content-Type': 'download' } })
+  return get<Blob>('/workspaces/user_import_template', { headers: { 'Content-Type': 'application/octet-stream' } })
 }
 
 // 团队用户批量导入(multipart: file + tenant_id)
