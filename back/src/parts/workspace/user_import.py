@@ -194,7 +194,10 @@ def import_users(rows, tenant, operator):
                 # 不带团队(平台批量开通)→ 跳过
                 if account.id in Account.get_super_ids():
                     result["skipped"] += 1
-                    result["errors"].append({"row": row, "username": username, "reason": "平台管理员账号不可通过导入加入团队"})
+                    result["errors"].append({
+                        "row": row, "username": username,
+                        "reason": "平台管理员账号" + ("不可通过导入加入团队" if tenant is not None else ",跳过"),
+                    })
                     continue
                 if tenant is None:
                     result["skipped"] += 1
