@@ -687,24 +687,31 @@ class UserImportTemplateApi(Resource):
 
 
 class UserImportApi(Resource):
-    """批量导入用户到指定团队(xlsx 上传)。
+    """批量导入用户(xlsx 上传)。
 
-    权限与 update-roles 一致:超管或该团队管理员。文件内存解析不落盘,
-    行级校验/创建,不做整批回滚;密码零留痕(日志与结果均不含密码)。
+    两种用法:
+    - 带 tenant_id:导入到指定团队。权限与 update-roles 一致(超管或团队管理员),
+      角色列生效;
+    - 不带 tenant_id:平台级批量开通账号(不绑团队)。仅平台管理员(is_admin),
+      角色列忽略。文件内存解析不落盘,行级校验/创建,不做整批回滚;密码零留痕。
     """
 
     @login_required
     def post(self):
         tenant_id = request.form.get("tenant_id")
         file = request.files.get("file")
-        if not tenant_id or file is None:
-            raise ValueError("缺少 tenant_id 或上传文件")
+        if file is None:
+            raise ValueError("缺少上传文件")
 
-        tenant = TenantService.get_tenant_by_id(tenant_id)
-        if tenant is None:
-            raise ValueError("团队不存在")
-        if not (current_user.is_super or current_user.can_admin_in_tenant(tenant.id)):
-            raise ValueError("无权在该团队内添加用户")
+        tenant = None
+        if tenant_id:
+            tenant = TenantService.get_tenant_by_id(tenant_id)
+            if tenant is None:
+                raise ValueError("团队不存在")
+            if not (current_user.is_super or current_user.can_admin_in_tenant(tenant.id)):
+                raise ValueError("无权在该团队内添加用户")
+        elif not current_user.is_admin:
+            raise ValueError("仅平台管理员可批量创建用户")
 
         stream = file.read()
         if len(stream) > user_import_service.MAX_FILE_SIZE:
@@ -712,17 +719,25 @@ class UserImportApi(Resource):
         rows = user_import_service.parse_import_file(stream)
         result = user_import_service.import_users(rows, tenant, current_user)
 
-        LogService().add(
-            Module.USER_MANAGEMENT,
-            Action.ADD_GROUP_USER,
-            tenant=tenant.name,
-            count=result["created"] + result["joined"],
-            names="批量导入",
-        )
+        if tenant is not None:
+            LogService().add(
+                Module.USER_MANAGEMENT,
+                Action.ADD_GROUP_USER,
+                tenant=tenant.name,
+                count=result["created"] + result["joined"],
+                names="批量导入",
+            )
+        else:
+            LogService().add(
+                Module.USER_MANAGEMENT,
+                Action.REGISTER_USER,
+                count=result["created"],
+                names="批量导入",
+            )
         logging.info(
             "用户批量导入完成: tenant=%s operator=%s total=%s created=%s joined=%s skipped=%s failed=%s",
-            tenant.name, current_user.id, result["total"], result["created"],
-            result["joined"], result["skipped"], result["failed"],
+            tenant.name if tenant else "(仅创建账号)", current_user.id, result["total"],
+            result["created"], result["joined"], result["skipped"], result["failed"],
         )
         return {"result": "success", **result}
 

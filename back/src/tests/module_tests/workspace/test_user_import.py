@@ -220,6 +220,26 @@ def test_import_creates_new_user(patched_env):
     assert env.calls["join"][0][2] == "normal"
 
 
+def test_import_without_tenant_creates_accounts_only(patched_env):
+    """平台用户管理页用法:不带 tenant_id,仅创建账号,角色列忽略。"""
+    env = patched_env
+    result = user_import.import_users(
+        [row(username="plat1", password="Abcdef12!@", role="管理员")],
+        None, env.admin_op,
+    )
+    assert result["created"] == 1 and result["failed"] == 0
+    assert env.calls["join"] == []  # 不绑团队
+    assert env.calls["private"]     # 个人空间仍创建
+
+
+def test_import_without_tenant_existing_user_skips(patched_env):
+    env = patched_env
+    env.accounts["been1"] = SimpleObj(id="id-been1", name="been1", email="", phone="")
+    result = user_import.import_users([row(username="been1")], None, env.admin_op)
+    assert result["skipped"] == 1
+    assert "已存在" in result["errors"][0]["reason"]
+
+
 def test_import_existing_user_joins_team(patched_env):
     env = patched_env
     # 预置已存在账号(不在团队):get_tenant_accounts 里只有 exist_user

@@ -138,16 +138,18 @@ def import_users(rows, tenant, operator):
 
     Args:
         rows (list[dict]): parse_import_file 的输出。
-        tenant (Tenant): 目标团队。
+        tenant (Tenant|None): 目标团队;None 表示仅批量创建平台账号(不绑团队,
+            角色列忽略)。平台用户管理页与团队页共用本入口。
         operator (Account): 操作者(is_super 决定能否设置管理员)。
 
     Returns:
         dict: {total, created, joined, skipped, failed, errors: [{row, username, reason}]}。
     """
-    member_ids = {
-        str(item["id"])
-        for item in TenantService.get_tenant_accounts(tenant.id)
-    }
+    member_ids = (
+        {str(item["id"]) for item in TenantService.get_tenant_accounts(tenant.id)}
+        if tenant is not None
+        else set()
+    )
     seen_names = set()
     result = {"total": len(rows), "created": 0, "joined": 0, "skipped": 0, "failed": 0, "errors": []}
 
@@ -171,26 +173,32 @@ def import_users(rows, tenant, operator):
             seen_names.add(username)
 
             role = item.get("role") or ""
-            if role:
-                if role in ROLE_NORMALIZE:
-                    role = ROLE_NORMALIZE[role]
-                elif role in (RoleTypes.NORMAL, RoleTypes.ADMIN, RoleTypes.READONLY):
-                    pass
+            if tenant is not None:
+                if role:
+                    if role in ROLE_NORMALIZE:
+                        role = ROLE_NORMALIZE[role]
+                    elif role in (RoleTypes.NORMAL, RoleTypes.ADMIN, RoleTypes.READONLY):
+                        pass
+                    else:
+                        fail(row, username, "角色非法(仅支持 普通成员/管理员/只读)")
+                        continue
+                    if role == RoleTypes.ADMIN and not operator.is_super:
+                        fail(row, username, "无权限设置管理员")
+                        continue
                 else:
-                    fail(row, username, "角色非法(仅支持 普通成员/管理员/只读)")
-                    continue
-                if role == RoleTypes.ADMIN and not operator.is_super:
-                    fail(row, username, "无权限设置管理员")
-                    continue
-            else:
-                role = RoleTypes.NORMAL
+                    role = RoleTypes.NORMAL
 
             account = Account.query.filter_by(name=username).first()
             if account is not None:
-                # 已存在:不重建账号。已在团队 → 跳过;不在团队 → 直接入团(忽略密码列)
+                # 已存在:不重建账号。带团队时:已在团队 → 跳过;不在团队 → 直接入团(忽略密码列);
+                # 不带团队(平台批量开通)→ 跳过
                 if account.id in Account.get_super_ids():
                     result["skipped"] += 1
                     result["errors"].append({"row": row, "username": username, "reason": "平台管理员账号不可通过导入加入团队"})
+                    continue
+                if tenant is None:
+                    result["skipped"] += 1
+                    result["errors"].append({"row": row, "username": username, "reason": "用户已存在,跳过"})
                     continue
                 if _account_in_tenant(tenant.id, str(account.id), member_ids):
                     result["skipped"] += 1
@@ -220,7 +228,8 @@ def import_users(rows, tenant, operator):
 
             account = AccountService.create_account(username, email, phone, password)
             TenantService.create_private_tenant(account)
-            TenantService.update_tenant_member(tenant.id, account.id, role)
+            if tenant is not None:
+                TenantService.update_tenant_member(tenant.id, account.id, role)
             result["created"] += 1
         except Exception as exc:  # 单行异常不影响其他行
             logging.warning("导入用户第 %s 行失败(%s): %s", row, username, exc)

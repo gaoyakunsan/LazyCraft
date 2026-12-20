@@ -1,14 +1,15 @@
 'use client'
 
 import React, { useState } from 'react'
-import { Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Table, message } from 'antd'
+import { Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Table, Upload, message } from 'antd'
+import { DownloadOutlined } from '@ant-design/icons'
 import { useAntdTable } from 'ahooks'
 import { useRouter } from 'next/navigation'
 import styles from './index.module.scss'
 import PageModel from './pageModel'
 import PasswordReset from './passwordReset'
 import PermitCheck from '@/app/components/app/permit-check'
-import { deleteUser, getUserList, updateUserSpace } from '@/infrastructure/api/user'
+import { deleteUser, downloadUserImportTemplate, getUserList, importUsers, updateUserSpace } from '@/infrastructure/api/user'
 import { addUser, resetPassword } from '@/infrastructure/api/common'
 
 type Result = {
@@ -45,6 +46,10 @@ const UserList = () => {
   const [dataInfo, setDataInfo] = useState<any>({})
   const [addUserForm] = Form.useForm()
   const [showAddUser, setShowAddUser] = useState(false)
+  // 批量导入用户(Excel,仅创建账号不绑团队)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [importResult, setImportResult] = useState<any>(null)
   const [showPasswordReset, setShowPasswordReset] = useState(false)
   const [resetPasswordForm] = Form.useForm()
   const [selectedUser, setSelectedUser] = useState<User | null>(null)
@@ -137,6 +142,45 @@ const UserList = () => {
     setShowPasswordReset(true)
   }
 
+  // 批量导入用户(Excel):仅批量创建平台账号,不绑团队
+  const handleDownloadTemplate = async () => {
+    try {
+      const blob = await downloadUserImportTemplate()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = '用户批量导入模板.xlsx'
+      a.click()
+      URL.revokeObjectURL(url)
+    }
+    catch {
+      message.warning('模板下载失败,请重试')
+    }
+  }
+  const beforeImportUpload = (file: any) => {
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      message.warning('仅支持 .xlsx 文件')
+      return false
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      message.warning('文件超过 5MB 上限')
+      return false
+    }
+    const formData = new FormData()
+    formData.append('file', file)
+    setImporting(true)
+    importUsers({ url: '/workspaces/user_import', body: formData }).then((res) => {
+      setImportResult(res)
+      message.success(`导入完成:新建 ${res.created || 0},跳过 ${res.skipped || 0},失败 ${res.failed || 0}`)
+      refresh()
+    })
+      .catch(() => {
+        // 失败原因已由请求层统一 Toast
+      })
+      .finally(() => setImporting(false))
+    return false
+  }
+
   const handlePasswordResetSubmit = async (values) => {
     try {
       await resetPassword({
@@ -226,6 +270,7 @@ const UserList = () => {
         </Form>
         <PermitCheck value={'AUTH_2005'}>
           <Button type='primary' onClick={() => setShowAddUser(true)}>添加用户</Button>
+          <Button style={{ marginLeft: 10 }} icon={<DownloadOutlined />} onClick={() => { setImportResult(null); setImportOpen(true) }}>批量导入</Button>
         </PermitCheck>
       </div>
       <Table rowKey="id" columns={columns} {...tableProps} />
@@ -281,6 +326,53 @@ const UserList = () => {
       onCancel={handleCloseAddUser}
     >
       <PageModel form={addUserForm} onOk={handleAddUser} />
+    </Modal>
+    <Modal
+      destroyOnClose
+      width={560}
+      title="批量导入用户"
+      open={importOpen}
+      onCancel={() => { if (!importing) { setImportOpen(false); setImportResult(null) } }}
+      footer={null}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+        <Button icon={<DownloadOutlined />} onClick={handleDownloadTemplate}>下载导入模板</Button>
+        <Upload
+          accept=".xlsx"
+          showUploadList={false}
+          beforeUpload={beforeImportUpload}
+          disabled={importing}
+        >
+          <Button type="primary" loading={importing}>{importing ? '导入中…' : '上传并导入'}</Button>
+        </Upload>
+        <span style={{ color: '#999', fontSize: 12 }}>仅支持 .xlsx,单文件 ≤1000 行</span>
+      </div>
+      {importResult
+        ? (
+          <div>
+            <div style={{ marginBottom: 8 }}>
+              共 {importResult.total} 行:新建 <b>{importResult.created || 0}</b>,跳过 <b>{importResult.skipped || 0}</b>,失败 <b style={{ color: '#e05a5a' }}>{importResult.failed || 0}</b>
+            </div>
+            {(importResult.errors?.length || 0) > 0
+              && (
+                <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid #EBEFEE', padding: '8px 12px' }}>
+                  {importResult.errors.map((e: any, i: number) => (
+                    <div key={i} style={{ lineHeight: '22px' }}>
+                      第 {e.row} 行 {e.username ? `「${e.username}」` : ''}:{e.reason}
+                    </div>
+                  ))}
+                </div>
+              )}
+            <div style={{ textAlign: 'right', marginTop: 12 }}>
+              <Button type="primary" onClick={() => { setImportOpen(false); setImportResult(null) }}>完成</Button>
+            </div>
+          </div>
+        )
+        : (
+          <div style={{ color: '#999', fontSize: 12 }}>
+            下载模板并按列填写用户信息后上传,批量创建平台账号;密码为敏感信息,导入完成后请删除该 Excel 文件。
+          </div>
+        )}
     </Modal>
     <Modal
       destroyOnClose
