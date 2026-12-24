@@ -727,7 +727,7 @@ class IntentionNode(SimpleNodeWithLLM):
         result["args"] = {
             "base_model": self.model_id,
             "prompt": self.prompt if self.prompt else "",  # 提示词
-            "constrain": self.constrain,  # 用户限制
+            "constrain": self.constrain if self.constrain else "",  # 用户限制
             "attention": self.attention if self.attention else "",  # 注意事项
             "nodes": (
                 {
