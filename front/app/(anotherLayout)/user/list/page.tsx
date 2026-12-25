@@ -262,15 +262,17 @@ const UserList = () => {
 
   return <div className={`page ${styles.wrap}`}>
     <div className={styles.content}>
-      <div className={styles.tableHeader}>
+      <div className={styles.tableHeader} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <Form form={form} layout='inline'>
           <Form.Item name="search_name">
             <Search placeholder="请输入用户名称" onSearch={search.submit} style={{ width: 240 }} allowClear />
           </Form.Item>
         </Form>
         <PermitCheck value={'AUTH_2005'}>
-          <Button type='primary' onClick={() => setShowAddUser(true)}>添加用户</Button>
-          <Button style={{ marginLeft: 10 }} icon={<DownloadOutlined />} onClick={() => { setImportResult(null); setImportOpen(true) }}>批量导入</Button>
+          <Space size={10}>
+            <Button type='primary' onClick={() => setShowAddUser(true)}>添加用户</Button>
+            <Button icon={<DownloadOutlined />} onClick={() => { setImportResult(null); setImportOpen(true) }}>批量导入</Button>
+          </Space>
         </PermitCheck>
       </div>
       <Table rowKey="id" columns={columns} {...tableProps} />
