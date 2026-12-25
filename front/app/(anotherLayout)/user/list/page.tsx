@@ -102,7 +102,7 @@ const UserList = () => {
     setName(data?.name)
     getUserList({ url: '/workspaces/personal-space/resources', options: { params: { account_id: data?.id } } }).then((res) => {
       setDataInfo(res)
-      form.setFieldsValue({ storage_quota: res?.storage_quota, gpu_quota: res?.gpu_quota })
+      form.setFieldsValue({ gpu_quota: res?.gpu_quota })
       setVisible(true)
     })
   }
@@ -291,18 +291,8 @@ const UserList = () => {
         >
           <span>{name}</span>
         </Form.Item>
-        <Form.Item label="存储配额" required>
-          <Form.Item
-            name="storage_quota"
-            noStyle
-            initialValue={dataInfo?.storage_quota}
-            validateTrigger='onBlur'
-            extra="注意：存储配额计算范围包括：知识库、自建模型、数据集以及模型微调产生的相关数据。"
-            rules={[{ required: true, message: '请输入存储配额' }]}
-          >
-            <InputNumber placeholder='请输入配额，最大值不超过102400' max={102400} min={1} style={{ width: 260 }} precision={0} suffix="G" />
-          </Form.Item>
-          <span className='ml-2 ant-form-text'>当前消耗 {dataInfo?.storage_used} G</span>
+        <Form.Item label="已消耗存储">
+          <span className='ant-form-text'>{dataInfo?.storage_used} G</span>
         </Form.Item>
         <Form.Item label="显卡配额" required>
           <Form.Item
@@ -310,7 +300,7 @@ const UserList = () => {
             noStyle
             initialValue={dataInfo?.gpu_quota}
             validateTrigger='onBlur'
-            extra="注意：存储配额计算范围包括：知识库、自建模型、数据集以及模型微调产生的相关数据。"
+            extra="注意：显卡配额按部署中的推理服务与运行中的微调任务占用的卡数统计。"
             rules={[{ required: true, message: '请输入显卡配额' }]}
           >
             <InputNumber placeholder='请输入显卡配额' max={999999} min={0} style={{ width: 260 }} precision={0} suffix="张GPU" />

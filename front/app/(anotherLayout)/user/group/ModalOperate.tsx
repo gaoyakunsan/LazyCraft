@@ -11,15 +11,14 @@ const ModalOperate = (props: any) => {
   const { hasPermit } = usePermitCheck()
 
   const [applicationVisible, setApplicationVisible] = useState(false)
-  const [applicationType, setApplicationType] = useState<'storage' | 'gpu'>('storage')
-  const [applicationData, setApplicationData] = useState<{ storage?: any; gpu?: any }>({})
-  const [applicationAmount, setApplicationAmount] = useState<{ storage?: number; gpu?: number }>({})
+  const [applicationType, setApplicationType] = useState<'gpu'>('gpu')
+  const [applicationData, setApplicationData] = useState<{ gpu?: any }>({})
+  const [applicationAmount, setApplicationAmount] = useState<{ gpu?: number }>({})
 
   useEffect(() => {
     if (visible)
       form.resetFields()
     form.setFieldValue('name', modalInfo.name)
-    form.setFieldValue('storage_quota', modalInfo?.storage_quota)
     form.setFieldValue('gpu_quota', modalInfo?.gpu_quota || 0)
     form.setFieldValue('memberList', modalInfo.groupMembers)
   }, [visible, form])
@@ -27,32 +26,10 @@ const ModalOperate = (props: any) => {
   const handleOk = () => {
     form.validateFields().then(async (data) => {
       setConfirmLoading(true)
-      const { name, memberList, storage_quota, gpu_quota } = data
+      const { name, memberList, gpu_quota } = data
 
       try {
-        // 分别处理存储和显卡申请
-        if (applicationData.storage) {
-          try {
-            const storageRes = await getquotaApplication(applicationData.storage)
-            if (storageRes.message === 'success') {
-              message.success('存储配额申请提交成功')
-            }
-            else {
-              message.error(storageRes.message)
-              setConfirmLoading(false)
-              return
-            }
-          }
-          catch (error) {
-            // 清空申请数据
-            setApplicationData({})
-            setApplicationAmount({})
-            onClose && onClose({})
-            setConfirmLoading(false)
-            return
-          }
-        }
-
+        // 处理显卡申请
         if (applicationData.gpu) {
           try {
             const gpuRes = await getquotaApplication(applicationData.gpu)
@@ -76,7 +53,7 @@ const ModalOperate = (props: any) => {
         }
 
         // 更新工作空间数据
-        const res = await updateUserGroup({ tenant_id: modalInfo.id, tenant_name: name, data_list: memberList, storage_quota, gpu_quota })
+        const res = await updateUserGroup({ tenant_id: modalInfo.id, tenant_name: name, data_list: memberList, gpu_quota })
         if (res.result === 'success') {
           message.success('工作空间编辑成功')
           // 清空申请数据
@@ -140,28 +117,12 @@ const ModalOperate = (props: any) => {
               disabled={(!hasPermit('AUTH_2003') || modalInfo.hasAdminAuth || modalInfo.isOnlyDeleteUser) && !modalInfo.hasOwnerAuth} maxLength={20}
             />
           </Form.Item>
-          <Form.Item label="存储配额">
-            <Form.Item
-              name="storage_quota"
-              noStyle
-              validateTrigger='onBlur'
-              extra="注意：存储配额计算范围包括：知识库、自建模型、数据集以及模型微调产生的相关数据。"
-              rules={[{ required: true, message: '请输入存储配额' }]}
-            >
-              <InputNumber readOnly={!isSuper} placeholder='请输入配额，最大值不超过102400' max={102400} min={1} style={{ width: 280 }} precision={0} suffix="G" />
-            </Form.Item>
-            {modalInfo?.mode === 'edit' && <Button className='ml-2 ant-form-text' type="primary" onClick={() => {
-              setApplicationType('storage')
-              setApplicationVisible(true)
-            }}>申请存储</Button>}
-            {applicationAmount.storage && <div className="mt-1 text-gray-500">申请了{applicationAmount.storage}G</div>}
-          </Form.Item>
           <Form.Item label="显卡配额">
             <Form.Item
               name="gpu_quota"
               noStyle
               validateTrigger='onBlur'
-              extra="注意：存储配额计算范围包括：知识库、自建模型、数据集以及模型微调产生的相关数据。"
+              extra="注意：显卡配额按部署中的推理服务与运行中的微调任务占用的卡数统计。"
               rules={[{ required: true, message: '请输入显卡配额' }]}
             >
               <InputNumber readOnly={!isSuper} placeholder='请输入显卡配额' max={999999} min={0} style={{ width: 280 }} precision={0} suffix="张GPU" />
@@ -194,7 +155,7 @@ const ModalOperate = (props: any) => {
         visible={applicationVisible}
         onClose={handleApplicationClose}
         type={applicationType}
-        currentQuota={applicationType === 'storage' ? modalInfo?.storage_quota : modalInfo?.gpu_quota}
+        currentQuota={modalInfo?.gpu_quota}
         tenant_id={modalInfo.id}
       />
     </>

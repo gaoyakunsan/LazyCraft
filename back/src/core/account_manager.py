@@ -1039,14 +1039,8 @@ class TenantService:
 
     @classmethod
     def check_tenant_storage(cls, current_user):
-        if current_user.is_super:
-            return True
-        tenant = (
-            db.session.query(Tenant)
-            .filter_by(id=current_user.current_tenant_id)
-            .first()
-        )
-        return tenant.is_space_available
+        # 存储配额已下线,不再做存储空间校验
+        return True
 
     @classmethod
     def get_personal_space_resources(cls, account_id=None):
@@ -1096,13 +1090,14 @@ class TenantService:
         if not tenant:
             raise CommonError("个人空间不存在")
 
-        # 验证存储空间配额
-        if (storage_quota * 1024 * 1024 * 1024) < tenant.storage_used_bytes:
-            raise CommonError("存储配额不能小于已使用的存储空间")
+        # 存储配额已下线,仅当显式传值时兼容写入,不再做存储校验
+        if storage_quota is not None:
+            if (storage_quota * 1024 * 1024 * 1024) < tenant.storage_used_bytes:
+                raise CommonError("存储配额不能小于已使用的存储空间")
+            tenant.storage_quota = storage_quota
 
         # 更新配额
         tenant.gpu_quota = gpu_quota
-        tenant.storage_quota = storage_quota
         db.session.commit()
 
         return tenant

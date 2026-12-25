@@ -26,8 +26,8 @@ from core.asset_manager import AssetManager
 from core.cooperation_service import CooperationService
 from core.restful import ForbiddenError, Resource
 from libs.login import login_required
-from models.model_account import (Account, QuotaStatus, RoleTypes, Tenant,
-                                  TenantAccountJoin)
+from models.model_account import (Account, QuotaStatus, QuotaType, RoleTypes,
+                                  Tenant, TenantAccountJoin)
 from parts.logs import Action, LogService, Module
 from parts.models_hub.model import AITools
 from parts.urls import api
@@ -361,7 +361,7 @@ class UpdateRolesApi(Resource):
         parser.add_argument("tenant_name", type=str, required=False, location="json")
         parser.add_argument("data_list", type=list, required=False, location="json")
         parser.add_argument(
-            "storage_quota", type=int, required=True, location="json", default=0
+            "storage_quota", type=int, required=False, location="json", default=None
         )
         parser.add_argument(
             "gpu_quota", type=int, required=False, location="json"
@@ -369,7 +369,10 @@ class UpdateRolesApi(Resource):
         args = parser.parse_args()
 
         tenant = TenantService.get_tenant_by_id(args["tenant_id"])
-        if (args["storage_quota"] * 1024 * 1024 * 1024) < tenant.storage_used:
+        if (
+            args["storage_quota"] is not None
+            and (args["storage_quota"] * 1024 * 1024 * 1024) < tenant.storage_used
+        ):
             raise ValueError("输入的配额必须大于等于当前已消耗的配额")
 
         # 验证GPU配额
@@ -428,7 +431,10 @@ class UpdateRolesApi(Resource):
                 tenant.name = tenant_name
                 updated = True
 
-        if tenant.storage_quota != args["storage_quota"]:
+        if (
+            args["storage_quota"] is not None
+            and tenant.storage_quota != args["storage_quota"]
+        ):
             tenant.storage_quota = args["storage_quota"]
             updated = True
 
@@ -848,7 +854,7 @@ class PersonalSpaceResourceApi(Resource):
         """修改个人空间GPU配额"""
         parser = reqparse.RequestParser()
         parser.add_argument("gpu_quota", type=int, required=True, location="json")
-        parser.add_argument("storage_quota", type=int, required=True, location="json")
+        parser.add_argument("storage_quota", type=int, required=False, location="json")
         parser.add_argument("tenant_id", type=str, required=True, location="json")
         args = parser.parse_args()
 
@@ -887,6 +893,8 @@ class QuotaRequestApi(Resource):
         # 提交配额申请
         data = request.get_json()
         request_type = data.get("type")  # 'storage' or 'gpu'
+        if request_type == QuotaType.STORAGE:
+            raise ValueError("存储配额已下线，无需申请")
         amount = data.get("amount")
         reason = data.get("reason")
         tenant_id = data.get("tenant_id")
@@ -954,6 +962,8 @@ class QuotaRequestActionApi(Resource):
             raise ValueError("该配额申请已被审批，不能重复审批")
 
         if action == QuotaStatus.APPROVED:
+            if quota_req.get("request_type") == QuotaType.STORAGE:
+                raise ValueError("存储配额已下线，请驳回该申请")
             amount = data.get("amount")
             if not amount:
                 raise ValueError("批准的配额不能为空")

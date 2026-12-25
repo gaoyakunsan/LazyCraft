@@ -295,7 +295,7 @@ def test_quota_requests_check(mock_service, client):
     mock_service.return_value.check_quota_request.return_value = 1
     response = client.post(
         "/console/api/workspaces/quota-requests/requests",
-        json={"type": "storage", "amount": 1, "reason": "测试", "tenant_id": "租户A"},
+        json={"type": "gpu", "amount": 1, "reason": "测试", "tenant_id": "租户A"},
     )
     assert response.status_code == 400
 
@@ -309,9 +309,21 @@ def test_quota_requests(mock_current_user, mock_service, client):
     mock_service.return_value.create_quota_request.return_value = {"id": "123"}
     response = client.post(
         "/console/api/workspaces/quota-requests/requests",
-        json={"type": "storage", "amount": 1, "reason": "测试", "tenant_id": "租户A"},
+        json={"type": "gpu", "amount": 1, "reason": "测试", "tenant_id": "租户A"},
     )
     assert response.status_code == 200
+
+
+@patch("parts.workspace.members.current_user")
+def test_quota_requests_storage_rejected(mock_current_user, client):
+    # 存储配额已下线,创建存储类申请应被拒绝
+    mock_current_user.id = 1
+    mock_current_user.is_authenticated = True
+    response = client.post(
+        "/console/api/workspaces/quota-requests/requests",
+        json={"type": "storage", "amount": 1, "reason": "测试", "tenant_id": "租户A"},
+    )
+    assert response.status_code == 400
 
 
 @patch("parts.workspace.members.QuotaService")
@@ -350,7 +362,7 @@ def test_quota_requests_process_approve(mock_current_user, mock_service, client)
     mock_current_user.is_admin = True
     quota_detail = {
         "id": 1,
-        "request_type": "storage",
+        "request_type": "gpu",
         "requested_amount": 100,
         "approved_amount": 80,
         "reason": "扩容存储空间",
@@ -371,6 +383,39 @@ def test_quota_requests_process_approve(mock_current_user, mock_service, client)
         json={"action": "approved", "request_id": "123", "amount": 100},
     )
     assert response.status_code == 200
+
+
+@patch("parts.workspace.members.QuotaService")
+@patch("parts.workspace.members.current_user")
+def test_quota_requests_process_storage_approve_rejected(
+    mock_current_user, mock_service, client
+):
+    # 存储配额已下线,存量storage申请不允许批准(仍可驳回)
+    mock_current_user.id = 1
+    mock_current_user.is_authenticated = True
+    mock_current_user.is_admin = True
+    quota_detail = {
+        "id": 1,
+        "request_type": "storage",
+        "requested_amount": 100,
+        "approved_amount": 80,
+        "reason": "扩容存储空间",
+        "status": "pending",
+        "created_at": "2025-05-27 10:00:00",
+        "updated_at": "2025-05-27 11:00:00",
+        "tenant_name": "租户A",
+        "account_name": "用户A",
+        "tenant_id": 101,
+        "account_id": 201,
+        "processed_at": "2025-05-27 11:05:00",
+        "reject_reason": "",
+    }
+    mock_service.return_value.get_quota_request_detail.return_value = quota_detail
+    response = client.post(
+        "/console/api/workspaces/quota-requests/process",
+        json={"action": "approved", "request_id": "123", "amount": 100},
+    )
+    assert response.status_code == 400
 
 
 @patch("parts.workspace.members.QuotaService")

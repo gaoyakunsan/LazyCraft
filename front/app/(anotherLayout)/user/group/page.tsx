@@ -72,8 +72,6 @@ const UserGroup = () => {
         mode: 'edit',
         id: record?.id,
         name: record?.name,
-        storage_quota: res?.storage_quota,
-        storage_used: res?.storage_used,
         gpu_quota: res?.gpu_quota,
         gpu_used: res?.gpu_used,
         groupMembers: res?.accounts,
@@ -326,8 +324,8 @@ const UserGroup = () => {
       width: 120,
     },
     {
-      title: '已消耗存储/存储配额(G)',
-      render: record => <span>{record?.storage_used}/{record?.storage_quota}</span>,
+      title: '已消耗存储(G)',
+      render: record => <span>{record?.storage_used}</span>,
     },
     {
       title: '已消耗算力/算力配额',
