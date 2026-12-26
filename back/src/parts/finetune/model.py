@@ -267,6 +267,12 @@ class FinetuneTask(db.Model):
         else:
             return None
 
+    @property
+    def progress_percent(self):
+        """训练进度百分比(0-100), 由check_status轮询写入task_job_info。"""
+        info = self.task_job_info_dict
+        return info.get("progress_percent") if info else None
+
 
 class FinetuneCustomParam(db.Model):
     """微调自定义参数模型类。

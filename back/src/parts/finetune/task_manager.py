@@ -16,6 +16,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import traceback
@@ -872,6 +873,35 @@ class TaskManager:
         finally:
             pass
 
+    def _parse_progress_from_log(self, log_path):
+        """从训练日志尾部解析tqdm进度百分比。
+
+        FT端progress_percent因tqdm按\\r写入同行导致逐行解析失败, 此处按\\r
+        切分取最新一段进度条计算百分比; 无进度条时用epoch兜底(单epoch任务)。
+        """
+        try:
+            if not log_path or not os.path.exists(log_path):
+                return None
+            with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
+                lines = f.readlines()
+            if not lines:
+                return None
+            segments = []
+            for line in lines[-200:]:
+                segments.append(line.rstrip('\n').split('\r')[-1])
+            for seg in reversed(segments):
+                m = re.search(r'(\d+)%\|', seg)
+                if m:
+                    return min(100, max(0, int(m.group(1))))
+            for seg in reversed(segments):
+                m = re.search(r"'epoch':\s*([\d.]+)", seg)
+                if m:
+                    return min(100, int(float(m.group(1)) * 100))
+            return None
+        except Exception as e:
+            logging.warning(f"parse progress from log {log_path} error: {e}")
+            return None
+
     def check_task_status(self):
         """检查所有任务状态。
 
@@ -1019,6 +1049,9 @@ class TaskManager:
             cost = job_info_detail.get('cost')
             fine_tuned_model = job_info_detail.get('fine_tuned_model')
             progress_percent = job_info_detail.get('progress_percent')
+            if progress_percent is None:
+                # FT端tqdm进度条按\r写入同行, 其逐行解析取不到percent, 平台读日志自行解析
+                progress_percent = self._parse_progress_from_log(task_db.log_path)
             if cost is not None:
                 job_info = task_db.task_job_info_dict
                 job_info['lazyllm_model_path'] = fine_tuned_model

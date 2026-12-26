@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Button, Form, Input, Popconfirm, Table, Tag } from 'antd'
+import { Button, Form, Input, Popconfirm, Progress, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { useAntdTable, useUpdateEffect } from 'ahooks'
 import { useRouter } from 'next/navigation'
@@ -280,6 +280,18 @@ const ModelAdjust = () => {
       dataIndex: 'status',
       width: 100,
       render: text => <Tag color={_tags[text]?.color}>{_tags[text]?.text}</Tag>,
+    },
+    {
+      title: '训练进度',
+      dataIndex: 'progress_percent',
+      width: 150,
+      render: (text, record) => {
+        if (record.status === 'InProgress')
+          return <Progress percent={typeof text === 'number' ? text : 0} size="small" status="active" />
+        if (record.status === 'Completed')
+          return <Progress percent={100} size="small" status="success" />
+        return <span>-</span>
+      },
     },
     {
       title: '训练时长',

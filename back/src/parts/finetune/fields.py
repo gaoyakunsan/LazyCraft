@@ -56,6 +56,7 @@ finetune_detail_fields = {
     "status_label": fields.String,  # status in chinese
     "created_from_info": fields.String,
     "train_runtime": fields.Integer,
+    "progress_percent": fields.Integer,
     "created_by": fields.String,
     "created_by_account": fields.Nested(account_fields, attribute="created_by_account"),
     "created_at": CustomDateTime,
