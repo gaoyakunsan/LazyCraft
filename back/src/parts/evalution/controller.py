@@ -445,14 +445,25 @@ class CreateTask(Resource):
                 )
             if (
                 data.get("evaluation_method") == "ai"
-                and data.get("ai_evaluator_type") != "online"
+                and data.get("ai_evaluator_type") not in ("local", "online")
             ):
                 return build_response(
-                    message="AI测评器仅支持云大语言模型", status=400
+                    message="AI测评器类型有误，仅支持本地推理或云服务模型", status=400
                 )
-            if data.get("evaluation_method") == "ai" and data.get(
-                "ai_evaluator_name"
-            ) not in {m["model_key"] for m in Service().get_all_model()}:
+            if (
+                data.get("evaluation_method") == "ai"
+                and data.get("ai_evaluator_type") == "local"
+                and ":" not in (data.get("ai_evaluator_name") or "")
+            ):
+                return build_response(
+                    message="本地AI测评器需选择已部署的推理服务", status=400
+                )
+            if (
+                data.get("evaluation_method") == "ai"
+                and data.get("ai_evaluator_type") == "online"
+                and data.get("ai_evaluator_name")
+                not in {m["model_key"] for m in Service().get_all_model()}
+            ):
                 return build_response(
                     message="AI测评器云模型不可用，请确认品牌已配置API Key", status=400
                 )
@@ -677,15 +688,23 @@ class TaskInfo(Resource):
         task_info = {
             "id": task.id,
             "name": task.name,
+            "model_type": task.model_type,
             "model_name": task.model_name,
             "evaluation_method": task.evaluation_method,
+            "evaluation_type": task.evaluation_type,
+            "dataset_id": task.dataset_id,
+            "dataset_total": task.total,
+            "scene": task.scene,
+            "scene_descrp": task.scene_descrp,
+            "prompt": task.prompt,
+            "ai_evaluator_type": task.ai_evaluator_type,
+            "ai_evaluator_name": task.ai_evaluator_name,
             "created_time": task.created_time,
             "username": task.username,
             "status": task.status,
             "status_zh": task.status_zh,
             "ai_eva_success": task.ai_eva_success,
             "ai_eva_fail": task.ai_eva_fail,
-            "ai_evaluator_name": task.ai_evaluator_name,
             "process": task.process,
         }
 

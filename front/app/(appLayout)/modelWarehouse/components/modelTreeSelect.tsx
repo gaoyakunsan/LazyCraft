@@ -1,5 +1,6 @@
 import React from 'react'
-import { Cascader, Form } from 'antd'
+import { Cascader, Form, Tooltip } from 'antd'
+import { QuestionCircleOutlined } from '@ant-design/icons'
 
 type IProps = {
   treeData: any
@@ -8,6 +9,8 @@ type IProps = {
   message: string
   compare: string
   bForm: any
+  tooltip?: string
+  raw?: boolean
 }
 
 export default (props: IProps) => {
@@ -18,6 +21,8 @@ export default (props: IProps) => {
     message,
     bForm,
     compare,
+    tooltip,
+    raw,
   } = props
 
   const transformTreeData = (data: any) => {
@@ -35,6 +40,8 @@ export default (props: IProps) => {
     })
   }
 
+  const options = raw ? treeData : transformTreeData(treeData)
+
   const onSelect = (value, selectedOptions) => {
     if (selectedOptions?.length > 0) {
       const node = selectedOptions[selectedOptions.length - 1]
@@ -48,7 +55,14 @@ export default (props: IProps) => {
   return (
     <Form.Item
       name={labelProp}
-      label={labelName}
+      label={tooltip ? (
+        <span>
+          {labelName}&nbsp;
+          <Tooltip title={tooltip}>
+            <QuestionCircleOutlined style={{ color: '#8A9995' }} />
+          </Tooltip>
+        </span>
+      ) : labelName}
       rules={[
         { required: true, message },
         {
@@ -64,7 +78,7 @@ export default (props: IProps) => {
     >
       <Cascader
         style={{ width: '100%' }}
-        options={transformTreeData(treeData)}
+        options={options}
         placeholder={message}
         onChange={onSelect}
         changeOnSelect={false}

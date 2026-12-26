@@ -77,15 +77,9 @@ const ModelTestCreate = () => {
     const res: any = await getBaseModelList({ url: '/model_evalution/all_model', options: {} })
     const list: any[] = res?.result || []
     setEvaluatorList(list.map((m) => ({
-      value: `${m.model_key}#${m.brand}`,
-      model_name: m.model_key,
-      label: `${m.model_key}（云）`,
+      value: m.model_key,
+      label: `${m.model_key}（${m.brand}）` + (m.can_disable_thinking ? '' : '（思考不可关，评分解析可能失败）'),
       model_type: 'online',
-      children: [{
-        value: m.model_key,
-        label: `${m.brand}（云）` + (m.can_disable_thinking ? '' : '（思考不可关，评分解析可能失败）'),
-        model_type: 'online',
-      }],
     })))
   }
   useEffect(() => {
@@ -93,6 +87,16 @@ const ModelTestCreate = () => {
     getDataset()
     getEvaluatorList()
   }, [])
+  const localEvaluatorOptions = modelList.flatMap((item: any) =>
+    (item.services || []).map((s: any) => ({
+      value: `${item.model_name}:${s.id}`,
+      label: `${item.model_name} / ${s.name}`,
+      model_type: 'local',
+    })))
+  const evaluatorTree = [
+    ...(localEvaluatorOptions.length ? [{ value: 'eval_local_group', label: '本地推理', children: localEvaluatorOptions }] : []),
+    ...(evaluatorList.length ? [{ value: 'eval_cloud_group', label: '云服务模型', children: evaluatorList }] : []),
+  ]
   const handleOk = () => {
     baseForm.validateFields().then((values: any) => {
       if (values.evaluation_type === 'offline')
@@ -270,7 +274,7 @@ const ModelTestCreate = () => {
               </Form.Item>
             </Col>
             <Col xl={8} lg={24}>
-              <ModelTreeSelect compare='ai_evaluator_name' bForm={baseForm} labelProp='model_name' labelName='选择模型' message='请选择模型' treeData={modelList} />
+              <ModelTreeSelect compare='ai_evaluator_name' bForm={baseForm} labelProp='model_name' labelName='选择模型' message='请选择模型' tooltip='只支持本地模型' treeData={modelList} />
               <Form.Item
                 name="model_type"
                 hidden
@@ -462,7 +466,7 @@ const ModelTestCreate = () => {
             {testType === 'ai' && <Col xl={21} lg={24}>
               <Row gutter={48} style={{ margin: 0, background: '#FAFAFB', paddingTop: 12, paddingBottom: 12 }}>
                 <Col xl={12} lg={24}>
-                  <ModelTreeSelect compare='model_name' bForm={baseForm} labelProp='ai_evaluator_name' labelName='AI测评器' message={evaluatorList.length ? '请选择AI测评器' : '暂无可用云模型考官，请先在模型仓库配置云模型API Key'} treeData={evaluatorList} />
+                  <ModelTreeSelect compare='model_name' bForm={baseForm} labelProp='ai_evaluator_name' labelName='AI测评器' message='请选择AI测评器' tooltip='支持本地模型和云服务模型' treeData={evaluatorTree} raw />
                   <Form.Item
                     name="ai_evaluator_type"
                     hidden
