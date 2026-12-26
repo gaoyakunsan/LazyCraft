@@ -39,6 +39,7 @@ const ModelTestCreate = () => {
   const [aiRoundData] = useState([{ dimension_name: '', dimension_description: '', ai_base_score: '', choose_num: 3 }])
   const [aiOptions] = useState([{ option_name: '' }, { option_name: '' }, { option_name: '' }])
   const [modelList, setModelList] = useState([])
+  const [evaluatorList, setEvaluatorList] = useState([])
   const [datasetList, setDatasetList] = useState([])
   const [evaluation_type, setDatasetType] = useState('online')
   const [testType, setTestType] = useState('manual')
@@ -72,9 +73,25 @@ const ModelTestCreate = () => {
     if (res)
       setDatasetList(res?.result)
   }
+  const getEvaluatorList = async () => {
+    const res: any = await getBaseModelList({ url: '/model_evalution/all_model', options: {} })
+    const list: any[] = res?.result || []
+    setEvaluatorList(list.map((m) => ({
+      value: `${m.model_key}#${m.brand}`,
+      model_name: m.model_key,
+      label: m.model_key,
+      model_type: 'online',
+      children: [{
+        value: m.model_key,
+        label: m.brand + (m.can_disable_thinking ? '' : '（思考不可关，评分解析可能失败）'),
+        model_type: 'online',
+      }],
+    })))
+  }
   useEffect(() => {
     getMList()
     getDataset()
+    getEvaluatorList()
   }, [])
   const handleOk = () => {
     baseForm.validateFields().then((values: any) => {
@@ -445,7 +462,7 @@ const ModelTestCreate = () => {
             {testType === 'ai' && <Col xl={21} lg={24}>
               <Row gutter={48} style={{ margin: 0, background: '#FAFAFB', paddingTop: 12, paddingBottom: 12 }}>
                 <Col xl={12} lg={24}>
-                  <ModelTreeSelect compare='model_name' bForm={baseForm} labelProp='ai_evaluator_name' labelName='AI测评器' message='请选择AI测评器' treeData={modelList} />
+                  <ModelTreeSelect compare='model_name' bForm={baseForm} labelProp='ai_evaluator_name' labelName='AI测评器' message={evaluatorList.length ? '请选择AI测评器' : '暂无可用云模型考官，请先在模型仓库配置云模型API Key'} treeData={evaluatorList} />
                   <Form.Item
                     name="ai_evaluator_type"
                     hidden

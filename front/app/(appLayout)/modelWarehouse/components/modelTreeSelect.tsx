@@ -23,14 +23,14 @@ export default (props: IProps) => {
   const transformTreeData = (data: any) => {
     return data?.map((item: any) => {
       return {
-        value: item.model_name,
-        label: item.model_name,
+        value: item.value || item.model_name,
+        label: item.label || item.model_name,
         model_type: item.model_type,
-        children: item.services?.map(service => ({
+        children: item.services?.length ? item.services.map(service => ({
           value: `${item.model_name}:${service.id}`,
           label: service.name,
           model_type: item.model_type,
-        })) || [],
+        })) : (item.children || []),
       }
     })
   }

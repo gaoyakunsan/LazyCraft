@@ -17,7 +17,8 @@
 from sqlalchemy import and_, or_
 
 from models.model_account import Account
-from parts.models_hub.model import Lazymodel, LazymodelOnlineModels
+from parts.models_hub.model import (Lazymodel, LazymodelOnlineModels,
+                                    LazyModelConfigInfo)
 from utils.util_database import db
 
 
@@ -107,6 +108,16 @@ class Task(db.Model):
                 model.model_name = model_name
 
                 model.model_brand = parent.model_brand
+                # 直接按任务租户读配置表, 不走 parent.api_key(其依赖请求上下文的g, 后台线程不可用)
+                config = (
+                    db.session.query(LazyModelConfigInfo)
+                    .filter(
+                        LazyModelConfigInfo.model_id == parent.id,
+                        LazyModelConfigInfo.tenant_id == self.tenant_id,
+                    )
+                    .first()
+                )
+                model.api_key = config.api_key if config else ""
 
         else:
             if ":" in model_name:

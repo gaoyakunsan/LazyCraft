@@ -443,6 +443,19 @@ class CreateTask(Resource):
                 return build_response(
                     message="请填写ai评测参数(测评器或prompt)", status=400
                 )
+            if (
+                data.get("evaluation_method") == "ai"
+                and data.get("ai_evaluator_type") != "online"
+            ):
+                return build_response(
+                    message="AI测评器仅支持云大语言模型", status=400
+                )
+            if data.get("evaluation_method") == "ai" and data.get(
+                "ai_evaluator_name"
+            ) not in {m["model_key"] for m in Service().get_all_model()}:
+                return build_response(
+                    message="AI测评器云模型不可用，请确认品牌已配置API Key", status=400
+                )
             if data.get("prompt", ""):
                 required_substrings = [
                     "{scene}",

@@ -25,13 +25,17 @@ from sqlalchemy import func, or_
 
 import lazyllm
 from lazyllm.engine.engine import setup_deploy_method
+from lazyllm.module.llms.onlinemodule.map_model_type import get_model_type
 
 from libs.http_exception import CommonError
 from models.model_account import Account
 from parts.cost_audit.service import CostService
 from parts.data.model import DataSet, DataSetFile, DataSetVersion
-from parts.app.node_run.thinking_adapter import build_local_thinking_kwargs
+from parts.app.node_run.thinking_adapter import (build_local_thinking_kwargs,
+                                                 build_online_thinking_kwargs)
 from parts.inferservice.service import InferService
+from parts.models_hub.model import LazyModelConfigInfo
+from parts.models_hub.model_list import get_model_thinking_meta
 from parts.logs import Action, LogService, Module
 from utils.util_database import db
 
@@ -627,22 +631,62 @@ class Service:
         }
 
     def get_all_model(self):
-        """获取所有模型。
+        """获取云模型考官候选列表。
 
-        Returns:
-            list: 模型列表。
+        仅返回品牌已配置api_key的在线LLM对话模型(排除embedding/rerank/多模态等)。
         """
-        from parts.models_hub.model import Lazymodel
+        from parts.models_hub.model import Lazymodel, LazymodelOnlineModels
 
-        filters = [
-            or_(
-                Lazymodel.tenant_id == current_user.current_tenant_id,
-                Lazymodel.user_id == Account.get_administrator_id(),
+        config_model_ids = [
+            row.model_id
+            for row in db.session.query(LazyModelConfigInfo.model_id)
+            .filter(
+                LazyModelConfigInfo.tenant_id == current_user.current_tenant_id,
+                LazyModelConfigInfo.api_key.isnot(None),
+                LazyModelConfigInfo.api_key != "",
             )
+            .distinct()
+            .all()
         ]
-        filters.append(Lazymodel.deleted_flag == 0)
-        models = Lazymodel.query.filter(*filters).all()
-        return [{"id": model.id, "name": model.model_name} for model in models]
+        if not config_model_ids:
+            return []
+
+        rows = (
+            db.session.query(LazymodelOnlineModels, Lazymodel)
+            .join(Lazymodel, Lazymodel.id == LazymodelOnlineModels.model_id)
+            .filter(
+                LazymodelOnlineModels.deleted_flag == 0,
+                LazymodelOnlineModels.model_id.in_(config_model_ids),
+                or_(
+                    LazymodelOnlineModels.tenant_id
+                    == current_user.current_tenant_id,
+                    LazymodelOnlineModels.user_id
+                    == Account.get_administrator_id(),
+                ),
+            )
+            .all()
+        )
+        ret = []
+        # lazyllm 的 get_model_type 对未知模型兜底返回 llm, 分类不可靠, 用关键词兜底排除非对话类
+        non_llm_tokens = (
+            "embed", "rerank", "vl-", "-vl", "vision", "tts", "voice", "speech",
+            "stt", "whisper", "kolors", "diffusion", "audio", "img", "image",
+        )
+        for online, parent in rows:
+            key_lower = online.model_key.lower()
+            if get_model_type(online.model_key) != "llm" or any(
+                token in key_lower for token in non_llm_tokens
+            ) or key_lower.split("/")[-1].endswith("v"):
+                continue
+            meta = get_model_thinking_meta(online.model_key)
+            ret.append(
+                {
+                    "model_key": online.model_key,
+                    "brand": parent.model_brand,
+                    "can_disable_thinking": meta["type"] == "toggle",
+                }
+            )
+        return ret
 
     def get_all_dataset(self):
         """获取所有数据集。
@@ -666,15 +710,30 @@ class Service:
         return ret
 
     @staticmethod
-    def _evaluator_thinking_kwargs(task):
-        """AI 评估器关闭思考的请求参数。
+    def _subject_thinking_kwargs(task):
+        """被测模型默认关闭思考, 评测默认测裸能力。
 
-        只对平台推理服务生效: 在线模型不向第三方 API 传思考参数。被评测的模型本身不做处理,
-        思考与否正是被评测的行为。
+        本地模型传 chat_template_kwargs, 在线模型传品牌顶层参数; 不可关思考的模型族
+        (DeepSeek-R1/QwQ 等)自动返回空参数, 不误伤。
         """
         model = task.model
-        if not model or model.model_type == "online":
+        if not model:
             return {}
+        if model.model_type == "online":
+            return build_online_thinking_kwargs("off", model.model_name)
+        return build_local_thinking_kwargs("off", model.model_name)
+
+    @staticmethod
+    def _evaluator_thinking_kwargs(task):
+        """AI 评估器默认关闭思考(评分输出进结构化解析, 思考会污染结果)。
+
+        按模型名门控: 可关思考的模型族才传参, 不可关模型族自动返回空参。
+        """
+        model = task.evaluator_model
+        if not model:
+            return {}
+        if model.model_type == "online":
+            return build_online_thinking_kwargs("off", model.model_name)
         return build_local_thinking_kwargs("off", model.model_name)
 
     def _llm_forward_with_timeout(self, llm, prompt, timeout_seconds=60, max_retries=1,
@@ -773,7 +832,7 @@ class Service:
                         if ":" in api_key:
                             api_key, secret_key = api_key.split(":", 1)
                     llm = lazyllm.OnlineChatModule(
-                        source=model.model_brand,
+                        source=model.model_brand.lower(),
                         model=model.model_name,
                         stream=False,
                         api_key=api_key,
@@ -895,7 +954,8 @@ class Service:
                 )
             if llm:
                 logging.info(f"start dataset_inference by llm: {task_id}")
-                # 开始对没有response的数据进行推理
+                # 开始对没有response的数据进行推理(默认关闭被测模型思考)
+                thinking_kwargs = self._subject_thinking_kwargs(task)
                 cnt = 0
                 for d in dataset_data:
                     if not d.response:
@@ -906,6 +966,7 @@ class Service:
                                     llm,
                                     d.instruction,
                                     timeout_seconds=self.dataset_inference_timeout,
+                                    call_kwargs=thinking_kwargs,
                                 )
                             )
 
@@ -1015,7 +1076,7 @@ class Service:
         if task.evaluation_method == "ai":
             logging.info(f"start ai_evaluation_process: {task_id}")
             # 开始ai评测
-            llm = self.llm_model_start(task.model, task.ai_evaluator_name)
+            llm = self.llm_model_start(task.evaluator_model, task.ai_evaluator_name)
             if llm is None:
                 task.status = "ai_evalute_failed"
                 task.failed_reason = "启动模型推理服务失败"
