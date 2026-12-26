@@ -135,6 +135,7 @@ class Service:
             name=task_name,
             model_name=model_name,
             dataset_id=dataset_id,
+            source_dataset_ids=data.get("source_dataset_ids"),
             evaluation_type=evaluation_type,
             evaluation_method=evaluation_method,
             status="dataset_processing",

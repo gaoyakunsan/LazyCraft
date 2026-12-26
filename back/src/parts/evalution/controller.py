@@ -493,6 +493,8 @@ class CreateTask(Resource):
             else:
                 # 在线数据集后续处理
                 dataset_id = 0
+            # 归集覆盖前保留用户原始勾选的数据集ID(详情回显用)
+            data["source_dataset_ids"] = json.dumps(data["dataset_id"])
             # 创建 Task 实例
             if Service().check_task_name_notunique(
                 data["task_name"], current_user.current_tenant_id
@@ -688,6 +690,10 @@ class TaskInfo(Resource):
         task_info = {
             "id": task.id,
             "name": task.name,
+            "source_dataset_ids": (
+                json.loads(task.source_dataset_ids)
+                if task.source_dataset_ids else []
+            ),
             "model_type": task.model_type,
             "model_name": task.model_name,
             "evaluation_method": task.evaluation_method,

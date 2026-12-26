@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import BackButton from '@/app/components/base/back-button'
 import { Breadcrumb, Button, Col, Divider, Form, Input, InputNumber, Radio, Row, Select, Space, Tooltip, Upload, message } from 'antd'
 import { ExclamationCircleOutlined, InboxOutlined } from '@ant-design/icons'
@@ -11,6 +12,7 @@ import ModelTreeSelect from '../../components/modelTreeSelect'
 import styles from './index.module.scss'
 import Iconfont from '@/app/components/base/iconFont'
 import { createModel, getBaseModelList, getModelListDraw } from '@/infrastructure/api/modelAdjust'
+import { getAdjustInfo } from '@/infrastructure/api/modelTest'
 import Toast, { ToastTypeEnum } from '@/app/components/base/flash-notice'
 import { noOnlySpacesRule } from '@/shared/utils'
 
@@ -43,6 +45,10 @@ const ModelTestCreate = () => {
   const [datasetList, setDatasetList] = useState([])
   const [evaluation_type, setDatasetType] = useState('online')
   const [testType, setTestType] = useState('manual')
+  const searchParams = useSearchParams()
+  const viewTaskId = searchParams.get('task_id')
+  const viewMode = !!viewTaskId
+  const [viewInfo, setViewInfo] = useState<any>(null)
   const getMList = async () => {
     const res: any = await getModelListDraw({
       url: '/infer-service/list/draw',
@@ -87,6 +93,53 @@ const ModelTestCreate = () => {
     getDataset()
     getEvaluatorList()
   }, [])
+  // 详情只读模式: 回填任务配置
+  useEffect(() => {
+    if (!viewTaskId)
+      return
+    getAdjustInfo({ url: `/model_evalution/task_info/${viewTaskId}` }).then((res: any) => {
+      const info = res?.result?.task_info
+      if (!info)
+        return
+      setViewInfo(info)
+      setTestType(info.evaluation_method)
+      setDatasetType(info.evaluation_type)
+      baseForm.setFieldsValue({
+        task_name: info.name,
+        evaluation_method: info.evaluation_method,
+        evaluation_type: info.evaluation_type,
+        model_name: info.model_name
+          ? [info.model_name.slice(0, info.model_name.lastIndexOf(':')), info.model_name]
+          : undefined,
+        model_type: info.model_type,
+        ai_evaluator_name: info.ai_evaluator_name
+          ? [info.ai_evaluator_type === 'online' ? 'eval_cloud_group' : 'eval_local_group', info.ai_evaluator_name]
+          : undefined,
+        ai_evaluator_type: info.ai_evaluator_type,
+        scene: info.scene,
+        scene_descrp: info.scene_descrp,
+        prompt: info.prompt,
+      })
+      getAdjustInfo({ url: `/model_evalution/get_evaluation_dimensions/${viewTaskId}` }).then((res2: any) => {
+        const dims = res2?.result || []
+        baseForm.setFieldValue('dimensions', dims.map((d: any) => ({
+          dimension_name: d.dimension_name,
+          dimension_description: d.dimension_description,
+          ai_base_score: d.ai_base_score,
+          options: (d.options || []).map((o: any) => ({ option_name: o.option_description, option_value: o.value })),
+        })))
+      })
+    })
+  }, [viewTaskId])
+  // 在线数据集回填需等待数据集列表加载完成
+  useEffect(() => {
+    if (!viewMode || !viewInfo || !datasetList.length || viewInfo.evaluation_type !== 'online')
+      return
+    const ids = (viewInfo.source_dataset_ids || []).filter((id: any) =>
+      datasetList.some((d: any) => String(d.id) === String(id)))
+    if (ids.length)
+      baseForm.setFieldValue('dataset_id', ids)
+  }, [viewInfo, datasetList, viewMode])
   const localEvaluatorOptions = modelList.flatMap((item: any) =>
     (item.services || []).map((s: any) => ({
       value: `${item.model_name}:${s.id}`,
@@ -254,11 +307,17 @@ const ModelTestCreate = () => {
         <div className={styles.breadcrumb}>
           <BackButton label='返回' fallback='/modelWarehouse/modelTest' />
         </div>
+        {viewMode && (
+          <div style={{ margin: '0 0 8px', padding: '8px 12px', background: '#E6F4FF', border: '1px solid #91CAFF', borderRadius: 4, color: '#1677FF' }}>
+            详情模式（只读）：仅查看任务配置，不可编辑
+          </div>
+        )}
         <Form
           form={baseForm}
           layout="vertical"
           autoComplete="off"
           onValuesChange={onValuesChange}
+          disabled={viewMode}
         >
           <InfoTitle text="基础信息" />
           <Divider style={{ margin: '8px 0 ' }} />
@@ -301,6 +360,7 @@ const ModelTestCreate = () => {
             <Col xl={8} lg={24}>
               {
                 evaluation_type === 'online'
+                && !(viewMode && !(viewInfo?.source_dataset_ids || []).length)
                 && <Form.Item
                   name="dataset_id"
                   label="选择数据集"
@@ -309,7 +369,15 @@ const ModelTestCreate = () => {
                   <Select mode="multiple" placeholder="请选择数据集" fieldNames={{ label: 'name', value: 'id' }} options={datasetList} />
                 </Form.Item>
               }
-              {evaluation_type === 'offline' && <Form.Item
+              {evaluation_type === 'online' && viewMode && !(viewInfo?.source_dataset_ids || []).length
+                && <Form.Item label="选择数据集">
+                  <span>{`在线数据集（数据集ID ${viewInfo?.dataset_id}，共 ${viewInfo?.dataset_total} 条）`}</span>
+                </Form.Item>}
+              {evaluation_type === 'offline' && viewMode
+                && <Form.Item label="数据来源">
+                  <span>{`离线上传（数据集ID ${viewInfo?.dataset_id}，共 ${viewInfo?.dataset_total} 条）`}</span>
+                </Form.Item>}
+              {evaluation_type === 'offline' && !viewMode && <Form.Item
                 name="dataset_id"
                 valuePropName="fileList"
                 getValueFromEvent={normFile}
@@ -357,7 +425,7 @@ const ModelTestCreate = () => {
                   <>
                     {fields.map(({ key, name, ...restFieldA }, indexA) => (
                       <Row key={key} gutter={48} style={{ margin: 0, background: '#FAFAFB', paddingTop: 12, marginTop: 15, position: 'relative' }}>
-                        {indexA > 0 && <div className={styles.removeIcon}><Iconfont onClick={() => remove(name)} type='icon-shanchu1' /></div>}
+                        {indexA > 0 && !viewMode && <div className={styles.removeIcon}><Iconfont onClick={() => remove(name)} type='icon-shanchu1' /></div>}
                         <Col xl={12} lg={24}>
                           <Form.Item
                             name={[name, 'dimension_name']}
@@ -458,7 +526,7 @@ const ModelTestCreate = () => {
                         </Col>
                       </Row>
                     ))}
-                    <Button type='link' onClick={() => add()}>添加维度</Button>
+                    {!viewMode && <Button type='link' onClick={() => add()}>添加维度</Button>}
                   </>
                 )}
               </Form.List>
@@ -578,7 +646,7 @@ metric:
                           <>
                             {fields.map(({ key, name, ...restFieldA }, indexA) => (
                               <Row key={key} gutter={48} style={{ margin: 0, background: '#FAFAFB', paddingTop: 8, marginTop: 8, position: 'relative' }}>
-                                {indexA > 0 && <div className={styles.removeIcon}><Iconfont onClick={() => remove(name)} type='icon-shanchu1' /></div>}
+                                {indexA > 0 && !viewMode && <div className={styles.removeIcon}><Iconfont onClick={() => remove(name)} type='icon-shanchu1' /></div>}
                                 <Col xl={8} lg={24}>
                                   <Form.Item
                                     name={[name, 'dimension_name']}
@@ -659,7 +727,7 @@ metric:
                                 </Form.List>
                               </Row>
                             ))}
-                            <Button type='link' onClick={() => add()}>添加维度</Button>
+                            {!viewMode && <Button type='link' onClick={() => add()}>添加维度</Button>}
                           </>
                         )}
                       </Form.List>
@@ -673,7 +741,7 @@ metric:
       </div>
       <div className={styles.saveWrap}>
         <Divider style={{ marginBottom: 10, marginTop: 0 }} />
-        <Button onClick={handleOk} type='primary' style={{ marginRight: 20 }}>保存</Button>
+        {!viewMode && <Button onClick={handleOk} type='primary' style={{ marginRight: 20 }}>保存</Button>}
         <Divider style={{ marginTop: 10, marginBottom: 5 }} />
       </div>
     </div>

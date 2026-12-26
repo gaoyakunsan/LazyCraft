@@ -1,14 +1,14 @@
 'use client'
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Button, Descriptions, Form, Input, Modal, Popconfirm, Radio, Spin, Table } from 'antd'
+import { Button, Form, Input, Popconfirm, Radio, Table } from 'antd'
 import type { TableProps } from 'antd'
 import { useAntdTable } from 'ahooks'
 import { useRouter } from 'next/navigation'
 import styles from './index.module.scss'
 import useRadioAuth from '@/shared/hooks/use-radio-auth'
 import Toast from '@/app/components/base/flash-notice'
-import { deleteTest, getAdjustInfo, getTestList } from '@/infrastructure/api/modelTest'
+import { deleteTest, getTestList } from '@/infrastructure/api/modelTest'
 import { apiPrefix } from '@/app-specs'
 
 type DataType = {
@@ -40,10 +40,6 @@ const ModelAdjust = () => {
 
   // 添加轮询相关状态
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [detailInfo, setDetailInfo] = useState<any>(null)
-  const [detailDims, setDetailDims] = useState<any[]>([])
 
   const getTableData = ({ current, pageSize }, formData): Promise<Result> => {
     return getTestList({
@@ -110,25 +106,8 @@ const ModelAdjust = () => {
     router.push('/modelWarehouse/modelTest/create')
   }
 
-  const handleDetail = async (record) => {
-    setDetailOpen(true)
-    setDetailLoading(true)
-    setDetailInfo(null)
-    setDetailDims([])
-    try {
-      const [infoRes, dimRes]: any[] = await Promise.all([
-        getAdjustInfo({ url: `/model_evalution/task_info/${record.id}` }),
-        getAdjustInfo({ url: `/model_evalution/get_evaluation_dimensions/${record.id}` }),
-      ])
-      setDetailInfo(infoRes?.result?.task_info || null)
-      setDetailDims(dimRes?.result || [])
-    }
-    catch {
-      Toast.notify({ type: 'error', message: '获取任务详情失败' })
-    }
-    finally {
-      setDetailLoading(false)
-    }
+  const handleDetail = (record) => {
+    router.push(`/modelWarehouse/modelTest/create?task_id=${record.id}`)
   }
 
   const handleJump = (record, name) => {
@@ -262,69 +241,6 @@ const ModelAdjust = () => {
     <div className={styles.listWrap}>
       <Table rowKey="id" columns={columns} {...tableProps} />
     </div>
-    <Modal
-      title={detailInfo ? `任务详情：${detailInfo.name}` : '任务详情'}
-      open={detailOpen}
-      footer={null}
-      onCancel={() => setDetailOpen(false)}
-      width={720}
-      destroyOnClose
-    >
-      {detailLoading ? <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div> : detailInfo && (
-        <>
-          <Descriptions title="基本信息" size="small" column={2} bordered>
-            <Descriptions.Item label="任务名称">{detailInfo.name}</Descriptions.Item>
-            <Descriptions.Item label="状态">{detailInfo.status_zh}</Descriptions.Item>
-            <Descriptions.Item label="创建人">{detailInfo.username}</Descriptions.Item>
-            <Descriptions.Item label="创建时间">{detailInfo.created_time}</Descriptions.Item>
-            <Descriptions.Item label="评测进度" span={2}>{detailInfo.process}</Descriptions.Item>
-          </Descriptions>
-          <Descriptions title="评测配置" size="small" column={1} bordered style={{ marginTop: 16 }}>
-            <Descriptions.Item label="被测模型">
-              {`${detailInfo.model_type === 'online' ? '云模型' : '本地部署'} / ${detailInfo.model_name}`}
-            </Descriptions.Item>
-            <Descriptions.Item label="评测方式">{detailInfo.evaluation_method === 'manual' ? '人工测评' : 'AI测评'}</Descriptions.Item>
-            <Descriptions.Item label="数据来源">
-              {`${detailInfo.evaluation_type === 'online' ? '在线数据集' : '离线上传'}（数据集ID ${detailInfo.dataset_id}，共 ${detailInfo.dataset_total} 条）`}
-            </Descriptions.Item>
-            {detailInfo.evaluation_method === 'ai' && (
-              <Descriptions.Item label="AI测评器">
-                {`${detailInfo.ai_evaluator_type === 'online' ? '云服务模型' : '本地推理'} / ${detailInfo.ai_evaluator_name}`}
-              </Descriptions.Item>
-            )}
-            {detailInfo.evaluation_method === 'ai' && detailInfo.scene && (
-              <Descriptions.Item label="评测场景">{detailInfo.scene}</Descriptions.Item>
-            )}
-            {detailInfo.evaluation_method === 'ai' && detailInfo.scene_descrp && (
-              <Descriptions.Item label="场景说明">{detailInfo.scene_descrp}</Descriptions.Item>
-            )}
-            {detailInfo.evaluation_method === 'ai' && detailInfo.prompt && (
-              <Descriptions.Item label="评分Prompt">
-                <pre style={{ maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap', margin: 0, fontSize: 12 }}>{detailInfo.prompt}</pre>
-              </Descriptions.Item>
-            )}
-          </Descriptions>
-          <div style={{ marginTop: 16, fontWeight: 600 }}>评估维度</div>
-          <Table
-            size="small"
-            rowKey="id"
-            style={{ marginTop: 8 }}
-            pagination={false}
-            columns={[
-              { title: '维度名称', dataIndex: 'dimension_name', width: 110 },
-              { title: '维度说明', dataIndex: 'dimension_description' },
-              { title: '满分', dataIndex: 'ai_base_score', width: 70 },
-              {
-                title: '评分选项',
-                dataIndex: 'options',
-                render: (opts: any[]) => (opts || []).map(o => `${o.option_description}（${o.value}分）`).join('；') || '-',
-              },
-            ]}
-            dataSource={detailDims}
-          />
-        </>
-      )}
-    </Modal>
   </div>
 }
 

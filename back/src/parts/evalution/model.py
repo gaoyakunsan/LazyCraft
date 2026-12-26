@@ -56,6 +56,7 @@ class Task(db.Model):
     model_name = db.Column(db.String(255))
     evaluation_type = db.Column(db.String(20), nullable=False)
     dataset_id = db.Column(db.Integer, nullable=False)
+    source_dataset_ids = db.Column(db.String(255))  # 用户原始勾选数据集ID, JSON数组字符串
     evaluation_method = db.Column(db.String(20), nullable=False)
     dimensions = db.relationship(
         "Dimension", back_populates="task", cascade="all, delete-orphan"
