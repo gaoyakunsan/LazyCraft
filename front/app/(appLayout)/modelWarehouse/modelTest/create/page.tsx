@@ -79,11 +79,11 @@ const ModelTestCreate = () => {
     setEvaluatorList(list.map((m) => ({
       value: `${m.model_key}#${m.brand}`,
       model_name: m.model_key,
-      label: m.model_key,
+      label: `${m.model_key}（云）`,
       model_type: 'online',
       children: [{
         value: m.model_key,
-        label: m.brand + (m.can_disable_thinking ? '' : '（思考不可关，评分解析可能失败）'),
+        label: `${m.brand}（云）` + (m.can_disable_thinking ? '' : '（思考不可关，评分解析可能失败）'),
         model_type: 'online',
       }],
     })))
