@@ -874,10 +874,11 @@ class TaskManager:
             pass
 
     def _parse_progress_from_log(self, log_path):
-        """从训练日志尾部解析tqdm进度百分比。
+        """从训练日志解析微调全流程进度百分比(0-99, 完成态由状态流转置100)。
 
-        FT端progress_percent因tqdm按\\r写入同行导致逐行解析失败, 此处按\\r
-        切分取最新一段进度条计算百分比; 无进度条时用epoch兜底(单epoch任务)。
+        阶段加权映射(按实测耗时): 提交/加载/预处理 0-8%, 训练步进 8-92%,
+        合并导出 93%。FT端progress_percent因tqdm按\\r写入同行解析失败,
+        此处按\\r切分取最新一段进度条计算步数百分比后映射到总进度。
         """
         try:
             if not log_path or not os.path.exists(log_path):
@@ -889,15 +890,24 @@ class TaskManager:
             segments = []
             for line in lines[-200:]:
                 segments.append(line.rstrip('\n').split('\r')[-1])
-            for seg in reversed(segments):
+            joined = '\n'.join(segments)
+            if 'train_runtime' in joined:
+                # 训练步进结束, 进入合并/导出阶段
+                return 93
+            # 多卡训练时各rank进度行交错, 取区间内最大值保证进度单调不回退
+            step_pct = None
+            for seg in segments:
                 m = re.search(r'(\d+)%\|', seg)
                 if m:
-                    return min(100, max(0, int(m.group(1))))
-            for seg in reversed(segments):
-                m = re.search(r"'epoch':\s*([\d.]+)", seg)
-                if m:
-                    return min(100, int(float(m.group(1)) * 100))
-            return None
+                    step_pct = max(step_pct or 0, min(100, max(0, int(m.group(1)))))
+            if step_pct is None:
+                # 尚未进入训练步进: 模型加载/数据集预处理阶段
+                if any(k in joined for k in (
+                        'Loading checkpoint shards', 'Running tokenizer',
+                        'Converting format of dataset', 'Running training')):
+                    return 4
+                return None
+            return 8 + int(step_pct * 0.84)
         except Exception as e:
             logging.warning(f"parse progress from log {log_path} error: {e}")
             return None
