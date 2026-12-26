@@ -369,6 +369,8 @@ services:
       - /dev/hisi_hdc
     volumes:
       - ./volumes/share_data:/mnt/lustre/share_data  #推理 微调模型路径
+      - ./volumes/app/upload:/app/upload  #微调数据集文件,与平台api容器共享
+      - ./volumes/app/storage:/app/storage
       - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
       - /usr/local/dcmi:/usr/local/dcmi:ro
       - /usr/local/bin/npu-smi:/usr/local/bin/npu-smi:ro

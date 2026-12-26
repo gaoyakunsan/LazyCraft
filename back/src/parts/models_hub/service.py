@@ -1799,7 +1799,11 @@ class ModelService:
                 if model.is_finetune_model:
                     can_finetune_model = True
                 elif model.model_kind == "localLLM" and not model.is_finetune_model:
-                    can_finetune_model = model.model_key in finetune_model_names
+                    # 清单存的是model_name, 本地下载的模型可能带组织路径(Qwen/Qwen3-14B), key与name需都兼容
+                    can_finetune_model = (
+                        model.model_name in finetune_model_names
+                        or model.model_key in finetune_model_names
+                    )
                 
                 # 根据 can_finetune 参数进行过滤
                 if can_finetune is True and can_finetune_model:
